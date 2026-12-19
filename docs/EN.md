@@ -28,3 +28,7 @@ py -3.13 -m venv .venv
 Attach up to three images by pasting, dropping files or using the image button. When a child accepts only text, A describes the images for it after confirmation. A sees child conversations and processes one request at a time across them. B can handle its own request separately. Model availability, assistant references and subscription renewal depend on the platform. The client checks reported configuration and references but cannot independently attest to a remote assistant’s identity. Keep your Site private and avoid sending secrets.
 
 DotWindow is an independent project unaffiliated with OpenAI.
+
+## License
+
+DotWindow is released under the [MIT License](../LICENSE), including v1.0.0.

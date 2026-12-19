@@ -15,6 +15,7 @@ PUBLIC = [
     ".gitignore",
     "CHANGELOG.md",
     "DotWindow.cmd",
+    "LICENSE",
     "README.md",
     "SECURITY.md",
     "docs/DEVELOPMENT.md",
@@ -120,7 +121,7 @@ def main():
             if archive.read(f"{folder}/{name}") != data:
                 raise ValueError(f"Archive mismatch: {name}")
     payload = buf.getvalue()
-    filename = folder + "-source.zip"
+    filename = folder + "-source-MIT.zip"
     checksum = hashlib.sha256(payload).hexdigest() + "  " + filename
     if not options.check:
         options.out.mkdir(parents=True, exist_ok=True)

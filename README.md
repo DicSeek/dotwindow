@@ -61,3 +61,7 @@ Windows 桌面端  ⇄  仅自己可见的 Sites 站点  ⇄  Dot 主对话 A  �
 - [构建与测试](docs/DEVELOPMENT.md) 说明如何验证源码包。测试不需要真实站点。
 
 DotWindow 为独立项目，与 OpenAI 无隶属关系。模型、权限、事件投递及用量政策由平台决定。
+
+## 许可证
+
+DotWindow 采用 [MIT 许可证](LICENSE) 开源，适用于 v1.0.0 首版。
