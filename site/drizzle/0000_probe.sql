@@ -1,0 +1,1 @@
+CREATE TABLE probe_receipts (receipt TEXT PRIMARY KEY NOT NULL, utc TEXT NOT NULL, account TEXT NOT NULL);

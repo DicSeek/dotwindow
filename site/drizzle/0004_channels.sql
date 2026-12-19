@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS channels (
+ lane TEXT PRIMARY KEY CHECK(lane IN ('A','B')), owner TEXT NOT NULL,
+ sid TEXT UNIQUE NOT NULL, endpoint TEXT UNIQUE NOT NULL, generation TEXT NOT NULL,
+ expires INTEGER NOT NULL, hook TEXT, conversation TEXT UNIQUE,
+ passes INTEGER NOT NULL DEFAULT 0, renewed INTEGER NOT NULL DEFAULT 0,
+ mid TEXT, ticket TEXT UNIQUE, stage TEXT NOT NULL DEFAULT 'idle',
+ kind TEXT, payload TEXT, answer TEXT, updated INTEGER, seen INTEGER DEFAULT 0
+);
