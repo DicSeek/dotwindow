@@ -4,15 +4,25 @@
 
 **DotWindow —— 支持自由选择模型、推理等级和原生续聊的第三方 Dot 桌面客户端。**
 
-Windows x64 · v1.0.0 · 非官方个人项目
+Windows x64 · v1.1.0 · 非官方个人项目
 
-## [下载 Windows x64 免安装版（约 37 MB）](https://github.com/DicSeek/dotwindow/releases/download/v1.0.0/DotWindow-v1.0.0-Windows-x64.zip)
+## Dot 项目窗口
+
+按 **Ctrl+N** 选择可信的项目目录。每个窗口独立保存会话历史和子助手引用，统一请求 GPT-6 Luna、低推理。多个窗口可以同时整理材料和运行本机检查。Dot 消息共用 A 通道排队发送，需要完成 A、B 配对和验证。
+
+首次发送默认附上目录与最多四个顶层文本文件的节选，可取消勾选。发送前请核对预览，筛选规则无法识别所有隐私内容。用「项目工具」追加文件节选或子目录清单。每次发送仍受 12,000 字节的通道限制，超长时请缩短正文或取消摘要。
+
+默认只读。切换到「允许审核修改和检查」，选中回复文字后，可以保存为新文件或替换唯一匹配的原文。Git 检查、Python 测试和 npm test 需手动选择并确认。项目脚本按当前用户权限运行，可能访问项目外文件和网络。检查输出进入本机草稿。
+
+客户端不调用 Codex CLI，也不自动执行 Dot 回复。Dot 根据已发送的文本和图片作答，不能自行浏览电脑。模型可用性和额度归属由平台决定。
+
+## [下载 Windows x64 免安装版（约 37 MB）](https://github.com/DicSeek/dotwindow/releases/download/v1.1.0/DotWindow-v1.1.0-Windows-x64.zip)
 
 完整解压 ZIP，双击 **DotWindow.exe**。无需安装 Python。首次使用请打开窗口内的离线指南，按步骤部署自己的私人站点、配对并绑定两个 Dot 对话。已完成配置的用户可以直接进入聊天。
 
 需要支持私人 Sites、站点服务凭据、Dot 和事件订阅的账号。指定模型还需子助手权限。包内附站点模板和图形配置工具。可双击 `Setup.cmd` 再次查看配对摘要。
 
-[SHA-256 校验文件](https://github.com/DicSeek/dotwindow/releases/download/v1.0.0/DotWindow-v1.0.0-Windows-x64.zip.sha256) · Windows 11 x64 已做离线启动测试 · 程序未签名
+[SHA-256 校验文件](https://github.com/DicSeek/dotwindow/releases/download/v1.1.0/DotWindow-v1.1.0-Windows-x64.zip.sha256) · Windows 11 x64 已做离线启动测试 · 程序未签名
 
 [首次配置](docs/SETUP.md) · [模型与使用说明](docs/GUIDE.md) · [数据与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
 
@@ -33,7 +43,7 @@ DotWindow 把日常文字问答放进一个独立的桌面窗口。比如，开�
 | 想做什么 | 操作 |
 | --- | --- |
 | 看图提问 | 点击图片按钮、拖放图片或按 Ctrl+V 粘贴，每次最多 3 张。子助手只支持文字时，由 A 识图转述 |
-| 指定模型 | 点「新对话」，选择模型及推理等级，确认发送首条消息后由 Dot 创建子助手 |
+| 指定模型 | 点「新建 Dot 聊天」，选择模型及推理等级，确认发送首条消息后由 Dot 创建子助手 |
 | 接着上次聊 | 在侧栏点回会话。若引用已失效，会提示失败，不自动换模型或重建 |
 | 直接问 Dot | 选择「窗桥 A」或「窗桥 B」，沿用该对话的配置 |
 | 管理会话 | 按标题搜索、重命名、归档或恢复，按 `Ctrl+B` 折叠侧栏 |
@@ -74,4 +84,4 @@ DotWindow 为独立项目，与 OpenAI 无隶属关系。模型、权限、事�
 
 ## 许可证
 
-DotWindow 采用 [MIT 许可证](LICENSE) 开源，适用于 v1.0.0 首版。
+DotWindow 采用 [MIT 许可证](LICENSE) 开源，涵盖首版及本版。

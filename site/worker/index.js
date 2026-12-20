@@ -16,7 +16,7 @@ export default {
    article{background:white;border:1px solid #dae3da;border-radius:16px;overflow:hidden;margin:32px 0}
    section{display:flex;justify-content:space-between;flex-wrap:wrap;padding:16px 20px;gap:6px;border-bottom:1px solid #ebefeb}
    code{overflow-wrap:anywhere}time{color:#59746c;font:14px/1.7 monospace}a{color:#126452}
-   </style><small>DOTWINDOW　/　1.0.0</small><h1>连通测试回执</h1>
+   </style><small>DOTWINDOW　/　1.1.0</small><h1>连通测试回执</h1>
    <p>在 Dot 调用 probe() 后，<a href="/">刷新记录</a>，核对编号和 UTC 时间。只显示启用记录功能后的最近 64 次调用。</p>
    <article><section><strong>回执编号 · ${rows.length} 条</strong>UTC</section>
    ${rows.map((r) => `<section><code>${r.receipt}</code><time>${r.utc}</time></section>`).join("") || "<section>暂无回执。打开此页不会生成测试记录。</section>"}</article>

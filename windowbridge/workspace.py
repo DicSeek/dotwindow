@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .agents import Agents
 from .children import EFFORTS, MODELS, Threads, choices, default
 from .composer import Attachments, Picker, preview
 from .config import profile, settings
@@ -178,11 +179,15 @@ class Window(Attachments, QMainWindow):
 
     def __init__(self, history, offline=False):
         super().__init__()
-        self.setWindowTitle(f"DotWindow  ·  窗桥  {__version__}")
+        self.setWindowTitle(f"DotWindow  ·  窗桥  {__version__}  ·  Agent")
         self.setWindowIcon(icon("panel", "#2062cd"))
         self.resize(1180, 790)
         self.setMinimumSize(830, 560)
         self.h, self.store = history, Threads(history)
+        self.agent_turn = Turn
+        self.agent_ready = ready
+        self.agent_widgets = (Editor, box, btn, label)
+        self.agents = Agents(self)
         self.states = {}
         self.chats = {}
         self.current = "A"
@@ -208,7 +213,15 @@ class Window(Attachments, QMainWindow):
         head.addWidget(btn("panel", "收起侧栏", self.toggle))
         col.addLayout(head)
         col.addSpacing(7)
-        col.addWidget(btn("new", "新建子助手  Ctrl+N", self.new, "  新对话"))
+        col.addWidget(
+            btn(
+                "new",
+                "选择项目并打开独立窗口  Ctrl+N",
+                self.agents.create,
+                "  新建 Dot Agent",
+            )
+        )
+        col.addWidget(btn("chat", "通过 A 聊天", self.new, "  新建 Dot 聊天"))
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索会话")
         self.search.setClearButtonEnabled(True)
@@ -232,7 +245,7 @@ class Window(Attachments, QMainWindow):
         self.expand = btn("panel", "展开侧栏", self.toggle)
         self.expand.hide()
         top.addWidget(self.expand)
-        self.quick = btn("new", "新对话", self.new)
+        self.quick = btn("new", "新建 Dot Agent", self.agents.create)
         self.quick.hide()
         top.addWidget(self.quick)
         self.title = label("", "title")
@@ -275,10 +288,11 @@ class Window(Attachments, QMainWindow):
                 self.model.addItem(model)
         self.model.addItem("gpt-6.3-astra · 暂不可用")
         self.model.model().item(self.model.count() - 1).setEnabled(False)
-        self.model.setCurrentText("gpt-6.2-astra")
+        self.model.setCurrentText("gpt-6-luna")
         self.model.currentTextChanged.connect(self.efforts)
         self.level = Picker("推理等级")
         self.efforts()
+        self.level.setCurrentIndex(self.level.findData("low"))
         row.addWidget(self.model)
         row.addWidget(self.level)
         self.go = btn("up", "发送  Enter", self.send)
@@ -290,12 +304,13 @@ class Window(Attachments, QMainWindow):
         body.addWidget(foot, 0, Qt.AlignHCenter)
         self.foot = foot
         self.main = main
-        QShortcut(QKeySequence("Ctrl+N"), self, activated=self.new)
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=self.agents.create)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self.toggle)
-        self.select("new")
+        self.local_only = not offline and not settings().is_file()
+        self.select("new" if offline else "home")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        if not offline:
+        if not offline and settings().is_file():
             self.timer.start(150)
             self.tick()
 
@@ -327,6 +342,8 @@ class Window(Attachments, QMainWindow):
         return "B" if self.current == "B" else "A"
 
     def name(self, key):
+        if key == "home":
+            return "Agent 工作台"
         if key in ("A", "B"):
             return "窗桥 " + key
         if key == "new":
@@ -335,6 +352,27 @@ class Window(Attachments, QMainWindow):
 
     def sidebar(self):
         self.list.clear()
+        for key, data in self.agents.records.items():
+            if (
+                self.search.text().lower()
+                not in (data["folder"] + data["title"]).lower()
+            ):
+                continue
+            win = self.agents.windows.get(key)
+            prefix = (
+                "运行中"
+                if (win and win.proc) or data.get("pending")
+                else "Dot"
+                if "alias" in data
+                else "旧记录"
+            )
+            item = QListWidgetItem(
+                icon("child", "#2266d5"),
+                ("● " if key in self.unread else "") + prefix + " · " + data["title"],
+            )
+            item.setToolTip(data["folder"] + "\n" + data["title"])
+            item.setData(Qt.UserRole, key)
+            self.list.addItem(item)
         for key in ["A", "B", *self.chats]:
             if self.chats.get(key, {}).get("archived") and not self.search.text():
                 continue
@@ -358,6 +396,11 @@ class Window(Attachments, QMainWindow):
         self.select("new")
 
     def select(self, key):
+        if key in self.agents.records:
+            self.unread.discard(key)
+            self.agents.open(key)
+            self.sidebar()
+            return
         self.drafts[self.current] = self.editor.toPlainText()
         self.current = key
         self.unread.discard(key)
@@ -369,6 +412,9 @@ class Window(Attachments, QMainWindow):
         key = self.current
         self.refresh_images()
         self.sidebar()
+        self.foot.setVisible(key != "home")
+        self.setAcceptDrops(key != "home")
+        self.status.setVisible(key != "home")
         self.title.setText(self.name(key)[:22])
         self.model.setVisible(key == "new")
         self.level.setVisible(key == "new")
@@ -380,14 +426,23 @@ class Window(Attachments, QMainWindow):
         outer.addWidget(content, 1)
         stack = box(content, pad=22, space=14)
         gen = self.states.get(self.lane(), {}).get("generation")
-        rows = list(self.chat_rows(key, gen)) if gen and key != "new" else []
+        rows = (
+            list(self.chat_rows(key, gen)) if gen and key not in ("new", "home") else []
+        )
         if not rows:
             stack.addStretch()
             for line, style in [
-                (("创建一个子助手" if key == "new" else "今天想聊什么？"), "hero"),
+                (
+                    {"home": "选择项目，开始工作", "new": "新建 Dot 聊天"}.get(
+                        key, "今天想聊什么？"
+                    ),
+                    "hero",
+                ),
                 (
                     (
-                        "选择模型和推理等级，发送首条消息后创建"
+                        "每个窗口独立续聊，可分别管理项目，Dot A 排队收发"
+                        if key == "home"
+                        else "仅聊天 · 需要读写文件或执行命令，请新建 Dot Agent"
                         if key == "new"
                         else "在下方输入消息开始对话"
                     ),
@@ -397,6 +452,14 @@ class Window(Attachments, QMainWindow):
                 w = label(line, style)
                 w.setAlignment(Qt.AlignCenter)
                 stack.addWidget(w)
+            if key in ("home", "new"):
+                launch = btn(
+                    "new", "选择工作目录", self.agents.create, "  新建 Dot Agent"
+                )
+                launch.setStyleSheet(
+                    "QPushButton{background:#e8f0ff;color:#195bb4;padding:12px 22px;font-weight:600}"
+                )
+                stack.addWidget(launch, 0, Qt.AlignCenter)
         for side, text, photos in rows:
             if photos:
                 tiles = box(h=True)
@@ -488,6 +551,22 @@ class Window(Attachments, QMainWindow):
             status = "订阅已过期"
         if lane in self.errors:
             status = "正在重新核对"
+        if self.current == "home":
+            self.go.setEnabled(False)
+            self.account.setText(
+                "  A、B 已验证"
+                if ready(self.states)
+                else "  请配置 Dot"
+                if self.local_only
+                else "  等待 A、B 连接与验证"
+            )
+            return
+        if self.local_only:
+            self.status.setText("未配置")
+            self.account.setText("  Dot Agent")
+            self.note.setText("请运行 Setup.cmd 配置 Dot。")
+            self.go.setEnabled(False)
+            return
         self.status.setText(status)
         self.status.setToolTip(turn.summary(now) if turn else "")
         self.account.setText(
@@ -581,6 +660,8 @@ class Window(Attachments, QMainWindow):
                 + " 请核对后再发送。"
             )
             self.states.get(lane, {}).update(sessionBound=False)
+            if lane == "A" and op == "send":
+                self.agents.uncertain()
         elif op == "send":
             # Send returns a notification receipt, not a complete channel state.
             # Reflect the receipt immediately, then read the authoritative state.
@@ -611,6 +692,7 @@ class Window(Attachments, QMainWindow):
         self.update_controls()
 
     def tick(self):
+        self.agents.pump()
         for lane in "AB":
             if lane not in self.busy and self.next[lane] <= time.monotonic():
                 self.task(lane, "poll", lambda l=lane: request(l))
@@ -652,7 +734,9 @@ class Window(Attachments, QMainWindow):
                 redraw = True
         if s.get("stage") == "answered" and not s.get("seen") and s.get("answer"):
             mid = s["mid"]
-            if s["kind"] == "send":
+            if s["kind"] == "send" and not (
+                lane == "A" and self.agents.receive(gen, mid, s["answer"])
+            ):
                 key = self.store.finish(gen, mid, s["answer"]) if lane == "A" else None
                 if key:
                     self.chats = self.store.all(gen)
@@ -860,6 +944,13 @@ class Window(Attachments, QMainWindow):
         ):
             self.task(lane, "remove", lambda: request(lane, "remove", generation=gen))
 
+    def closeEvent(self, event):
+        if self.agents.windows:
+            self.showMinimized()
+            event.ignore()
+        else:
+            event.accept()
+
 
 def main():
     app = QApplication(sys.argv)
@@ -868,14 +959,6 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     offline = sys.argv[1:] == ["--self-test"]
-    if not offline and not settings().is_file():
-        QMessageBox.information(
-            None,
-            "首次使用 DotWindow",
-            "请先按 docs/SETUP.md 配置你自己的私人站点。\n"
-            "在项目目录的 PowerShell 中运行 .\\DotWindow.cmd --setup",
-        )
-        return
     while True:
         try:
             history = History(":memory:" if offline else profile() / "chats.sqlite3")

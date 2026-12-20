@@ -23,7 +23,7 @@ py -3.13 -m venv .venv
 1. Deploy [site/](../site/) as your own **owner-only** ChatGPT Site with MCP enabled, D1 bound as `DB` and all five migrations applied. Use your own Site ID in `.openai/hosting.json`. Run `node scripts/build.mjs` inside the private Site checkout.
 2. Run `.\DotWindow.cmd --setup`. Enter your Site origin and the service credential for that specific Site. Configure `WINDOW_HASH` from the output and `WINDOW_WRAP` as a separate Base64-encoded 32-byte random key in Site secrets. Redeploy as needed. Keep credentials out of chat and source control.
 3. Follow the [pairing guide](SETUP.md). The first verified `bridge.window.ready` subscription establishes ownership. Cancel it, then subscribe two distinct Dot conversations to `bridge.chat.a` and `bridge.chat.b`. A must handle `WB_CHILD_V1` using native assistant tools. Each lane must pass two exact echo checks.
-4. Launch `DotWindow.cmd`. Press `Ctrl+N` to start a chat, `Ctrl+B` to toggle the sidebar, `Shift+Enter` for a line break and `Enter` to review and confirm a send.
+4. Launch `DotWindow.cmd`. Press `Ctrl+N` to open a project window, `Ctrl+B` to toggle the sidebar, `Shift+Enter` for a line break and `Enter` to review and confirm a send.
 
 Attach up to three images by pasting, dropping files or using the image button. When a child accepts only text, A describes the images for it after confirmation. A sees child conversations and processes one request at a time across them. B can handle its own request separately. Model availability, assistant references and subscription renewal depend on the platform. The client checks reported configuration and references but cannot independently attest to a remote assistant’s identity. Keep your Site private and avoid sending secrets.
 
