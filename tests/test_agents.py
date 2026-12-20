@@ -53,8 +53,8 @@ class DotTests(unittest.TestCase):
             {
                 "mid": mid,
                 "alias": w.data["alias"],
-                "model": "gpt-6-luna",
-                "reasoning_effort": "low",
+                "model": w.data["model"],
+                "reasoning_effort": w.data["effort"],
                 "ok": True,
                 "handle": handle,
                 "reply": reply,
@@ -77,7 +77,7 @@ class DotTests(unittest.TestCase):
     def test_queue_and_resume(self):
         a, b = self.create(), self.create()
         first = self.send(a)
-        self.assertEqual(first["model"], "gpt-6-luna")
+        self.assertEqual(first["model"], "Dot 默认")
         self.assertEqual(first["reasoning_effort"], "low")
         self.assertIn("test.txt", first["message"])
         self.assertIn("example", first["message"])
@@ -230,3 +230,29 @@ class DotTests(unittest.TestCase):
             w.mode.setCurrentIndex(0)
         self.assertIsNone(w.session)
         self.assertEqual(w.mode.currentData(), "read-only")
+
+    def test_per_agent_model(self):
+        w, other = self.create(), self.create()
+        w.model.setCurrentText("gpt-6.3-astra")
+        self.assertTrue(w.model.model().item(w.model.currentIndex()).isEnabled())
+        self.assertGreaterEqual(w.level.findData("ultra"), 0)
+        w.level.setCurrentIndex(w.level.findData("ultra"))
+        self.assertEqual(other.model.currentText(), "Dot 默认")
+        self.assertEqual(other.level.currentData(), "low")
+        req = self.send(w)
+        self.assertEqual(
+            (req["model"], req["reasoning_effort"]), ("gpt-6.3-astra", "ultra")
+        )
+        self.answer(w, "h1", "ok")
+        key = w.current
+        w.close()
+        self.hub.open(key)
+        w = self.hub.windows[key]
+        self.addCleanup(w.close)
+        self.assertEqual(w.model.currentText(), "gpt-6.3-astra")
+        self.assertEqual(w.level.currentData(), "ultra")
+        self.assertFalse(w.model.isEnabled())
+        self.assertFalse(w.level.isEnabled())
+        self.assertEqual(self.send(w)["model"], "gpt-6.3-astra")
+        other.model.setCurrentText("gpt-5.5")
+        self.assertEqual(other.level.count(), 4)

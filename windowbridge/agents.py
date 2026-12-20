@@ -27,8 +27,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .children import command, receipt
-from .composer import Attachments
+from .children import AUTO, EFFORTS, MODELS, choices, command, receipt
+from .composer import Attachments, Picker
 from .conversations import request
 from .project_session import SUBSCRIPTION, ProjectSession
 from .project_tools import CHECKS, RULES, excerpt, project, snapshot
@@ -66,7 +66,7 @@ class Agents:
                     "alias": "wb_" + uuid4().hex[:16],
                     "title": Path(folder).name or folder,
                     "mode": "read-only",
-                    "model": "gpt-6-luna",
+                    "model": AUTO,
                     "effort": "low",
                 },
             )
@@ -286,8 +286,16 @@ class AgentWindow(Attachments, QMainWindow):
         self.include.setToolTip(
             "附上目录及最多四个顶层文本文件节选。自动模式下会直接发送。"
         )
-        row.addWidget(self.include)
-        row.addWidget(label("Dot · GPT-6 Luna / 低"))
+        head.insertWidget(2, self.include)
+        self.model = Picker("选择模型", True)
+        self.level = Picker("推理等级")
+        self.model.addItems(list(MODELS))
+        self.model.setCurrentText(record["model"] or AUTO)
+        self.model.currentTextChanged.connect(self.refresh_levels)
+        self.refresh_levels()
+        self.level.setCurrentIndex(max(0, self.level.findData(record["effort"])))
+        row.addWidget(self.model)
+        row.addWidget(self.level)
         row.addStretch()
 
         self.check = None
@@ -312,6 +320,13 @@ class AgentWindow(Attachments, QMainWindow):
 
         self.update_controls()
 
+    def refresh_levels(self):
+        previous = self.level.currentData()
+        self.level.clear()
+        for key in choices(self.model.currentText()):
+            self.level.addItem(EFFORTS[key] + " · " + key, key)
+        self.level.setCurrentIndex(max(0, self.level.findData(previous)))
+
     def display(self, side, text):
         self.log.appendPlainText(f"{side}\n{text}\n")
 
@@ -335,6 +350,15 @@ class AgentWindow(Attachments, QMainWindow):
             and not self.proc
             and bool(self.editor.toPlainText().strip() or self.images.get(self.current))
         )
+        for picker in (self.model, self.level):
+            picker.setEnabled(
+                not self.proc and not self.legacy and not self.data.get("handle")
+            )
+            picker.setToolTip(
+                "已绑定原助手，切换模型或推理等级请新建 Agent"
+                if self.data.get("handle")
+                else picker.caption
+            )
         self.review.setEnabled(not self.proc and not self.legacy)
         self.mode.setEnabled(not self.legacy and not self.proc)
         self.setAcceptDrops(not self.legacy and not self.proc)
@@ -452,6 +476,10 @@ class AgentWindow(Attachments, QMainWindow):
         if self.mode.currentData() == "project-auto" and not self.session:
             self.status.setText("请重新授权")
             return
+        if not self.data.get("handle"):
+            self.data.update(
+                model=self.model.currentText(), effort=self.level.currentData()
+            )
         self.data.update(
             mode="read-only" if self.session else self.mode.currentData(),
             generation=gen,
@@ -484,7 +512,7 @@ class AgentWindow(Attachments, QMainWindow):
             payload = command(self.data, mid, prompt, instruction)
             if not self.session and not self.approve(
                 f"发送到 Dot {lane}",
-                f"经私人站点发往 Dot 子助手 · GPT-6 Luna / 低 · 附图 {len(photos)} 张\n请检查以下内容，不要发送密钥或隐私信息。\n\n"
+                f"经私人站点发往 Dot 子助手 · {self.data['model']} / {EFFORTS[self.data['effort']]} · 附图 {len(photos)} 张\n请检查以下内容，不要发送密钥或隐私信息。\n\n"
                 + text
                 + info,
             ):

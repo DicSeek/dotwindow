@@ -4,11 +4,11 @@
 
 **DotWindow —— 支持自由选择模型、推理等级和原生续聊的第三方 Dot 桌面客户端。**
 
-Windows x64 · v1.2.0 · 非官方个人项目
+Windows x64 · v1.2.1 · 非官方个人项目
 
 ## Dot 项目窗口
 
-按 **Ctrl+N** 选择可信的项目。窗口各自保存聊天记录和子助手引用，使用 GPT-6 Luna 低推理。A、B 各能处理一条请求，同一通道内排队。首次发送后窗口固定使用原通道。只更新过 A 的用户请在窗口顶部选「通道 A」，两个通道都已授权时可选「自动分配」。
+按 **Ctrl+N** 选择可信的项目。窗口各自保存聊天记录和子助手引用，默认跟随 Dot，使用低推理。首次发送前可在输入框下方选择模型和推理等级。绑定子助手后配置锁定，要切换请新建 Agent。A、B 各能处理一条请求，同一通道内排队。首次发送后窗口固定使用原通道。只更新过 A 的用户请在窗口顶部选「通道 A」，两个通道都已授权时可选「自动分配」。
 
 - **只读** 默认开启。可添加文件节选、目录或图片，发送前预览。
 - **允许审核修改和检查** 可手动保存选中文字、替换原文或运行预设检查。
@@ -18,13 +18,13 @@ Windows x64 · v1.2.0 · 非官方个人项目
 
 需在原 Dot 对话中分别授权 PROJECT_V2，配对验证通过不代表授权成功。可在新窗口选择 A 或 B 后，用「项目工具 → 复制当前通道订阅规则」取得对应文本。客户端不调用 Codex CLI，不会自动改用其他模型。额度归属由平台决定。
 
-## [下载 Windows x64 免安装版（约 37 MB）](https://github.com/DicSeek/dotwindow/releases/download/v1.2.0/DotWindow-v1.2.0-Windows-x64.zip)
+## [下载 Windows x64 免安装版（约 37 MB）](https://github.com/DicSeek/dotwindow/releases/download/v1.2.1/DotWindow-v1.2.1-Windows-x64.zip)
 
 完整解压 ZIP，双击 **DotWindow.exe**。无需安装 Python。首次使用请打开窗口内的离线指南，按步骤部署自己的私人站点、配对并绑定两个 Dot 对话。已完成配置的用户可以直接进入聊天。
 
 需要支持私人 Sites、站点服务凭据、Dot 和事件订阅的账号。指定模型还需子助手权限。包内附站点模板和图形配置工具。可双击 `Setup.cmd` 再次查看配对摘要。
 
-[SHA-256 校验文件](https://github.com/DicSeek/dotwindow/releases/download/v1.2.0/DotWindow-v1.2.0-Windows-x64.zip.sha256) · Windows 11 x64 已做离线启动测试 · 程序未签名
+[SHA-256 校验文件](https://github.com/DicSeek/dotwindow/releases/download/v1.2.1/DotWindow-v1.2.1-Windows-x64.zip.sha256) · Windows 11 x64 已做离线启动测试 · 程序未签名
 
 [首次配置](docs/SETUP.md) · [模型与使用说明](docs/GUIDE.md) · [数据与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
 
