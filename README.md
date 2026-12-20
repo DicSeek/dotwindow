@@ -2,7 +2,15 @@
 
 **在 Windows 上选好模型和推理等级，和自己的 Dot 聊下去。**
 
-Windows · Python 3.13 · PySide6 · v1.0.0 · 非官方个人项目
+Windows x64 · v1.0.0 · 非官方个人项目
+
+## [下载 Windows x64 免安装版（约 37 MB）](https://github.com/DicSeek/dotwindow/releases/download/v1.0.0/DotWindow-v1.0.0-Windows-x64.zip)
+
+完整解压 ZIP，双击 **DotWindow.exe**。无需安装 Python。首次使用请打开窗口内的离线指南，按步骤部署自己的私人站点、配对并绑定两个 Dot 对话。已完成配置的用户可以直接进入聊天。
+
+需要支持私人 Sites、站点服务凭据、Dot 和事件订阅的账号。指定模型还需子助手权限。包内附站点模板和图形配置工具。可双击 `Setup.cmd` 再次查看配对摘要。
+
+[SHA-256 校验文件](https://github.com/DicSeek/dotwindow/releases/download/v1.0.0/DotWindow-v1.0.0-Windows-x64.zip.sha256) · Windows 11 x64 已做离线启动测试 · 程序未签名
 
 [首次配置](docs/SETUP.md) · [模型与使用说明](docs/GUIDE.md) · [数据与隐私](SECURITY.md) · [更新记录](CHANGELOG.md) · [English](docs/EN.md)
 
@@ -30,7 +38,7 @@ DotWindow 把日常文字问答放进一个独立的桌面窗口。比如，开�
 
 ![DotWindow 多轮对话，底部显示当前会话的模型与推理等级](docs/images/chat.png)
 
-## 开始使用
+## 从源码运行
 
 准备一台 Windows 电脑、Python 3.13，以及具备 **Dot、私人 ChatGPT Sites、插件事件订阅和子助手工具** 的账号。每位用户部署自己的私人站点并绑定两个不同的 Dot 对话。公开源码中没有共享服务或预设凭据。
 
