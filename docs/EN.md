@@ -2,7 +2,7 @@
 
 A personal Windows client for text and image conversations with your Dot. Choose a model and reasoning level when starting a chat. Pick the thread from the sidebar to ask Dot to resume the same assistant later. The desktop UI is in Chinese.
 
-[中文首页](../README.md) · [Setup and subscription prompts in Chinese](SETUP.md) · [Model list](GUIDE.md) · [Privacy](../SECURITY.md)
+[English home](../README.md) · [中文首页](../README.zh-CN.md) · [Setup and subscription prompts in Chinese](SETUP.md) · [Model list](GUIDE.md) · [Privacy](../SECURITY.md)
 
 ![DotWindow conversation view with offline sample text](images/chat.png)
 

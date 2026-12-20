@@ -17,6 +17,7 @@ PUBLIC = [
     "DotWindow.cmd",
     "LICENSE",
     "README.md",
+    "README.zh-CN.md",
     "SECURITY.md",
     "docs/DEVELOPMENT.md",
     "docs/EN.md",
