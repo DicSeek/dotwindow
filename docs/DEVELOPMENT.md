@@ -40,7 +40,7 @@ Windows 测试覆盖聊天存储、配置隔离、回执匹配、重复确认、
 
 ```powershell
 .\.venv\Scripts\python.exe -B scripts/release.py
-Get-FileHash .\dist\DotWindow-v1.1.0-source-MIT.zip -Algorithm SHA256
+Get-FileHash .\dist\DotWindow-v1.2.0-source-MIT.zip -Algorithm SHA256
 ```
 
 发布脚本依据 `scripts/release.py` 的 `PUBLIC` 清单读取文件，检查本地文档链接和版本，生成 ZIP 与对应的 `.sha256` 文件。添加公共文件时同步更新清单。打包前还需人工核对截图和暂存内容，脚本无法识别所有敏感信息。不要分发实际部署目录、站点身份、凭据和历史记录。

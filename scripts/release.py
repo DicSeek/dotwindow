@@ -45,6 +45,7 @@ PUBLIC = [
     "tests/test_workspace.py",
     "windowbridge/__init__.py",
     "windowbridge/agents.py",
+    "windowbridge/project_session.py",
     "windowbridge/project_tools.py",
     "windowbridge/children.py",
     "windowbridge/config.py",

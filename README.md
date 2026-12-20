@@ -6,25 +6,25 @@
 
 Start a quick chat to polish a draft, then open another with a higher reasoning level to review a plan. Click either title in the sidebar to ask Dot to resume the original assistant using its native tools. If the reference has expired, DotWindow tells you instead of silently changing models or starting over.
 
-**[Download for Windows x64](https://github.com/DicSeek/dotwindow/releases/download/v1.1.0/DotWindow-v1.1.0-Windows-x64.zip)** · Portable ZIP, ~37 MB · [Release notes and checksums](https://github.com/DicSeek/dotwindow/releases/tag/v1.1.0) · [MIT](LICENSE)
+**[Download for Windows x64](https://github.com/DicSeek/dotwindow/releases/download/v1.2.0/DotWindow-v1.2.0-Windows-x64.zip)** · Portable ZIP, ~37 MB · [Release notes and checksums](https://github.com/DicSeek/dotwindow/releases/tag/v1.2.0) · [MIT](LICENSE)
 
 The desktop interface and detailed guides are in Chinese. English setup instructions are included below.
 
 ![New chat with model and reasoning controls in the lower right](docs/images/new-chat.png)
 
-## Dot project windows
+## Dot project windows in 1.2.0
 
-Press **Ctrl+N** and select a trusted project. Each window keeps its own conversation and requests GPT-6 Luna with low reasoning. Windows queue messages through Dot A. Your existing A and B pairing must be verified.
+Press **Ctrl+N** to select a trusted folder. Each window requests GPT-6 Luna with low reasoning and keeps its own assistant reference. Each verified lane supports one active request. If only A has accepted the new rules, select A. When both have accepted them, automatic mode can distribute new windows across A and B. Windows stay on their original lane.
 
-Review the proposed folder listing and excerpts from up to four top-level files before sending. Uncheck the summary to omit it. Project tools let you include file excerpts, save selected reply text, replace a unique match or run a preset check. Writes and checks require explicit approval. Project scripts run with your Windows account permissions. Only run them in trusted folders.
+Read-only is the default. Reviewed mode lets you save selected text and run checks manually. The optional **项目完全访问** mode authorizes project operations for one open window. After sending a task, the client can automatically list, read, create and edit files, run preset checks and send results through your private Site to Dot. It stops after 24 operations per turn. Stopping revokes access without rolling back changes. Closing the window also revokes access.
 
-The client does not call Codex CLI or execute model replies automatically. Dot works from the material you confirm. Availability and usage accounting depend on the platform.
+Only use trusted projects without secrets. Project test scripts run as your Windows account and can access the network and files outside the folder. The client has no arbitrary shell interface and does not invoke Codex CLI. Each original conversation must accept PROJECT_V2 directly. Choose the corresponding lane, then copy its rules from the project tools menu.
 
 ## Get started
 
 You need Dot, private ChatGPT Sites, Site service credentials, and event subscriptions. Choosing a model also requires access to Dot’s subagent tools. Available models and reasoning levels depend on your account.
 
-1. Extract the entire ZIP and launch **DotWindow.exe**. No Python installation is required. Version 1.1.0 is unsigned and was tested offline on Windows 11 x64.
+1. Extract the entire ZIP and launch **DotWindow.exe**. No Python installation is required. Version 1.2.0 is unsigned and was tested offline on Windows 11 x64.
 2. Open the built-in guide to deploy your private Site and pair two different Dot conversations. The ZIP includes a Site template and a setup wizard. Run `Setup.cmd` to review the pairing later.
 3. Click **新建 Dot 聊天**, choose a model and reasoning level, then confirm your first message. Dot creates an assistant for that conversation.
 
@@ -64,7 +64,7 @@ After the check prints `offline UI OK`, pair your conversations. For the portabl
 
 ## Privacy and message flow
 
-Your private Site notifies Dot when you confirm a message. The desktop displays the completed reply. When a child accepts only text, A describes the images for it after confirmation. A sees child conversations and processes one request at a time across them. B can handle its own request separately. Model availability, assistant references and subscription renewal depend on the platform. The client checks reported configuration and references but cannot independently attest to a remote assistant’s identity. Keep your Site private and avoid sending secrets.
+Your private Site notifies Dot when you confirm a message. The desktop displays the completed reply. When a child accepts only text, A describes the images for it after confirmation. Each lane sees the messages it routes and processes one request at a time. Model availability, assistant references and subscription renewal depend on the platform. The client checks reported configuration and references but cannot independently attest to a remote assistant’s identity. Keep your Site private and avoid sending secrets.
 
 See [Privacy](SECURITY.md), [model and keyboard shortcuts](docs/GUIDE.md), and [build and test instructions](docs/DEVELOPMENT.md).
 
@@ -72,4 +72,4 @@ DotWindow is an independent project unaffiliated with OpenAI.
 
 ## License
 
-DotWindow is released under the [MIT License](LICENSE), including v1.1.0.
+DotWindow is released under the [MIT License](LICENSE), including v1.2.0.

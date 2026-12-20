@@ -8,9 +8,10 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QLockFile, QProcess, Qt
+from PySide6.QtCore import QLockFile, QProcess, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -29,8 +30,14 @@ from PySide6.QtWidgets import (
 from .children import command, receipt
 from .composer import Attachments
 from .conversations import request
+from .project_session import SUBSCRIPTION, ProjectSession
 from .project_tools import CHECKS, RULES, excerpt, project, snapshot
 from .protect import protect, unprotect
+
+
+class PermissionMenu(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class Agents:
@@ -97,11 +104,25 @@ class Agents:
 
     def pump(self):
         owner = self.owner
-        if not self.queue or not owner.available("A"):
-            return
-        key = self.queue.pop(0)
+        for lane in "AB":
+            if not owner.available(lane):
+                continue
+            key = next(
+                (
+                    k
+                    for k in self.queue
+                    if self.windows[k].data.get("lane", "A") == lane
+                ),
+                None,
+            )
+            if key:
+                self.queue.remove(key)
+                self.submit(key, lane)
+
+    def submit(self, key, lane):
+        owner = self.owner
         win = self.windows[key]
-        if win.data["generation"] != owner.states["A"]["generation"]:
+        if win.data["generation"] != owner.states[lane]["generation"]:
             win.end("通道绑定已变化，请新建窗口")
             return
         mid, payload, photos = win.job
@@ -112,16 +133,16 @@ class Agents:
             win.data.pop("pending", None)
             win.end("本地保存失败，未发送")
             return
-        win.status.setText("等待 Dot A 回复 · 已提交的任务无法撤回")
+        win.status.setText(f"等待 Dot {lane} 回复 · 已提交的任务无法撤回")
         win.update_controls()
 
         gen = win.data["generation"]
-        owner.turns["A"] = owner.agent_turn(mid, key, time.monotonic())
+        owner.turns[lane] = owner.agent_turn(mid, key, time.monotonic())
         owner.task(
-            "A",
+            lane,
             "send",
             lambda: request(
-                "A",
+                lane,
                 "send",
                 generation=gen,
                 mid=mid,
@@ -130,9 +151,13 @@ class Agents:
             ),
         )
 
-    def receive(self, gen, mid, raw):
+    def receive(self, gen, mid, raw, lane="A"):
         for key, data in list(self.records.items()):
-            if data.get("generation") != gen or not mid:
+            if (
+                data.get("lane", "A") != lane
+                or data.get("generation") != gen
+                or not mid
+            ):
                 continue
             if data.get("last") == mid:
                 return True
@@ -158,7 +183,7 @@ class Agents:
             if win:
                 win.data = data.copy()
                 win.display(side, body)
-                win.end("已收到 Dot 回复" if side == "Dot" else body)
+                win.handle_reply(side, body)
 
             else:
                 self.owner.unread.add(key)
@@ -166,8 +191,8 @@ class Agents:
             return True
         return False
 
-    def uncertain(self):
-        turn = self.owner.turns.get("A")
+    def uncertain(self, lane):
+        turn = self.owner.turns.get(lane)
         if turn and turn.key in self.windows:
             win = self.windows[turn.key]
             if win.data.get("pending") == turn.mid:
@@ -183,6 +208,8 @@ class AgentWindow(Attachments, QMainWindow):
         self.hub, self.current, self.data, self.lock = hub, key, record.copy(), lock
         self.h = hub.owner.h
         self.proc = None
+        self.session = None
+        self.auto_check = False
         self.setWindowIcon(hub.owner.windowIcon())
         self.resize(890, 680)
         panel = QWidget()
@@ -195,6 +222,16 @@ class AgentWindow(Attachments, QMainWindow):
         folder.setWordWrap(True)
         folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
         head.addWidget(folder, 1)
+        self.channel = QComboBox()
+        self.channel.addItem("自动分配", "")
+        for lane in "AB":
+            self.channel.addItem("通道 " + lane, lane)
+        self.channel.setToolTip(
+            "自动执行时分配 A/B。B 需先在原对话授权。首次发送后固定通道。"
+        )
+        if "generation" in record:
+            self.channel.setCurrentIndex(self.channel.findData(record.get("lane", "A")))
+        head.addWidget(self.channel)
         head.addWidget(btn("new", "另开独立窗口", hub.create, " 新建 Agent"))
         QShortcut(QKeySequence("Ctrl+N"), self, activated=hub.create)
         col.addLayout(head)
@@ -209,7 +246,7 @@ class AgentWindow(Attachments, QMainWindow):
             self.display(side, text)
 
         self.status = label(
-            "Dot A · GPT-6 Luna / 低 · 仅发送确认过的材料，多个窗口轮流收发"
+            "自动执行需在对应 Dot 原对话授权 PROJECT_V2，规则可从项目工具复制。"
         )
         self.status.setWordWrap(True)
         col.addWidget(self.status)
@@ -225,15 +262,30 @@ class AgentWindow(Attachments, QMainWindow):
         comp.addWidget(self.editor)
         row = box(h=True)
         comp.addLayout(row)
-        row.addWidget(btn("photo", "添加图片", self.choose_images))
-        self.mode = QComboBox()
+        self.photo = btn("photo", "添加图片", self.choose_images)
+        row.addWidget(self.photo)
+        self.mode = PermissionMenu()
         self.mode.addItem("只读", "read-only")
         self.mode.addItem("允许审核修改和检查", "workspace-write")
-        self.mode.setCurrentIndex(self.mode.findData(record["mode"]))
+        self.mode.addItem("项目完全访问", "project-auto")
+        self.mode.setItemData(
+            2,
+            "选中即授权本窗口读写项目文件、执行预设检查并回传结果。仅用于可信项目，脚本可访问网络和项目外文件。",
+            Qt.ToolTipRole,
+        )
+        self.mode.setToolTip("项目完全访问选中即生效。仅用于可信项目。")
+        self.mode.setCurrentIndex(
+            self.mode.findData(record["mode"])
+            if record["mode"] != "project-auto"
+            else 0
+        )
+        self.mode.currentIndexChanged.connect(self.select_mode)
         row.addWidget(self.mode)
         self.include = QCheckBox("附项目摘要")
         self.include.setChecked(not record.get("handle"))
-        self.include.setToolTip("预览目录及最多四个顶层文本文件的节选，确认后才发送")
+        self.include.setToolTip(
+            "附上目录及最多四个顶层文本文件节选。自动模式下会直接发送。"
+        )
         row.addWidget(self.include)
         row.addWidget(label("Dot · GPT-6 Luna / 低"))
         row.addStretch()
@@ -245,7 +297,7 @@ class AgentWindow(Attachments, QMainWindow):
         self.stop = QPushButton("取消排队")
         self.stop.clicked.connect(self.cancel)
         row.addWidget(self.stop)
-        self.go = btn("up", "发送到 Dot A", self.send)
+        self.go = btn("up", "发送到 Dot", self.send)
         self.go.setObjectName("send")
         self.go.setFixedSize(36, 36)
         row.addWidget(self.go)
@@ -267,8 +319,17 @@ class AgentWindow(Attachments, QMainWindow):
         self.setWindowTitle(
             ("运行中 · " if self.proc else "") + self.data["title"] + " · Dot Agent"
         )
-        self.stop.setVisible(self.current in self.hub.queue or bool(self.check))
-        self.stop.setText("停止检查" if self.check else "取消排队")
+        self.channel.setEnabled(
+            not self.proc and "generation" not in self.data and not self.legacy
+        )
+        self.stop.setVisible(
+            self.current in self.hub.queue
+            or bool(self.check)
+            or bool(self.session and self.proc)
+        )
+        self.stop.setText(
+            "停止并撤权" if self.session else "停止检查" if self.check else "取消排队"
+        )
         self.go.setEnabled(
             not self.legacy
             and not self.proc
@@ -276,8 +337,10 @@ class AgentWindow(Attachments, QMainWindow):
         )
         self.review.setEnabled(not self.proc and not self.legacy)
         self.mode.setEnabled(not self.legacy and not self.proc)
+        self.setAcceptDrops(not self.legacy and not self.proc)
         self.editor.setEnabled(not self.legacy and not self.proc)
         self.include.setEnabled(not self.legacy and not self.proc)
+        self.photo.setEnabled(not self.legacy and not self.proc)
 
     def approve(self, title, text):
         dialog = QDialog(self)
@@ -297,10 +360,85 @@ class AgentWindow(Attachments, QMainWindow):
         dialog.resize(700, 500)
         return dialog.exec() == QDialog.Accepted
 
-    def send(self):
+    def select_mode(self):
+        self.session = None
+        self.mode.setStyleSheet("")
+        if self.mode.currentData() != "project-auto":
+            self.status.setText("已关闭项目自动执行。")
+            return
+        root = self.data["folder"]
+        try:
+            self.session = ProjectSession(root)
+            self.include.setChecked(False)
+        except (ValueError, OSError) as exc:
+            self.mode.setCurrentIndex(0)
+            self.status.setText(str(exc))
+            return
+        self.mode.setStyleSheet(
+            "QComboBox{background:#fff1df;color:#a44208;font-weight:600}"
+        )
+        self.status.setText(
+            "项目完全访问已开启 · 自动读写、执行预设检查并回传 Dot。脚本可访问网络和项目外文件，仅用于可信项目。"
+        )
+
+    def pick_lane(self):
+        if "generation" in self.data:
+            return self.data.get("lane", "A")
+        if self.channel.currentData():
+            return self.channel.currentData()
+        if not self.session:
+            return "A"
+
+        def score(lane):
+            active = sum(
+                w.data.get("lane") == lane and w.proc for w in self.hub.windows.values()
+            )
+            return not self.hub.owner.available(lane), active
+
+        return min("AB", key=score)
+
+    def handle_reply(self, side, body):
+        if side != "Dot" or not self.session or not self.session.step:
+            self.end("已收到 Dot 回复" if side == "Dot" else body)
+            return
+        try:
+            action = self.session.consume(body)
+            if action is None:
+                self.end(
+                    f"已收到 Dot 回复 · 本轮写入 {len(self.session.changes)} 个文件"
+                )
+                return
+            self.session.validate_root()
+            if action["op"] == "check":
+                self.run_check(action["name"], automatic=True)
+                return
+            try:
+                outcome = self.session.apply(action)
+            except (OSError, ValueError, KeyError) as exc:
+                outcome = f"未执行 · {exc}"
+            self.feedback(f"{action['op']} {action.get('path', '')}\n" + outcome)
+        except (ValueError, RuntimeError, OSError, TypeError) as exc:
+            self.end(str(exc))
+
+    def feedback(self, text):
+        if not self.session:
+            self.end("已停止")
+            return
+        self.proc = False
+        self.editor.setPlainText(text)
+        self.update_controls()
+        self.send(continuation=True)
+
+    def copy_rule(self):
+        lane = self.pick_lane()
+        QApplication.clipboard().setText(SUBSCRIPTION.format(lane=lane.lower()))
+        self.status.setText(f"已复制通道 {lane} 的规则，请在对应的 Dot 原对话中发送。")
+
+    def send(self, continuation=False):
         if not self.go.isEnabled():
             return
-        state = self.hub.owner.states.get("A", {})
+        lane = self.pick_lane()
+        state = self.hub.owner.states.get(lane, {})
         gen = state.get("generation")
         if not gen or not self.hub.owner.agent_ready(self.hub.owner.states):
             self.status.setText("请先确认 Dot A、B 已连接并通过验证。不会改用 Codex。")
@@ -311,16 +449,28 @@ class AgentWindow(Attachments, QMainWindow):
             return
         text = self.editor.toPlainText().strip() or "请分析图片"
         photos = self.images.get(self.current, [])
-        self.data.update(mode=self.mode.currentData(), generation=gen)
+        if self.mode.currentData() == "project-auto" and not self.session:
+            self.status.setText("请重新授权")
+            return
+        self.data.update(
+            mode="read-only" if self.session else self.mode.currentData(),
+            generation=gen,
+            lane=lane,
+        )
+        self.channel.setCurrentIndex(self.channel.findData(lane))
         if self.current not in self.hub.records:
             self.data["title"] = (
                 Path(self.data["folder"]).name + " · " + text.splitlines()[0][:24]
             )
         try:
+            if self.session:
+                self.session.validate_root()
             info = ""
             if self.include.isChecked():
                 info = snapshot(self.data["folder"])
             prompt = RULES + "\n用户问题与已提供文本\n" + text + info
+            if self.session:
+                prompt = self.session.prompt(text + info, not continuation)
             mid = str(uuid4())
             if photos and state.get("imageVersion") != 1:
                 raise ValueError("当前 Dot 通道不支持图片")
@@ -329,15 +479,17 @@ class AgentWindow(Attachments, QMainWindow):
                 if photos
                 else ""
             )
+            if self.session:
+                instruction += "PROJECT_V2 仅由项目窗口处理结构化请求，Dot 只生成回复。"
             payload = command(self.data, mid, prompt, instruction)
-            if not self.approve(
-                "发送到 Dot A",
+            if not self.session and not self.approve(
+                f"发送到 Dot {lane}",
                 f"经私人站点发往 Dot 子助手 · GPT-6 Luna / 低 · 附图 {len(photos)} 张\n请检查以下内容，不要发送密钥或隐私信息。\n\n"
                 + text
                 + info,
             ):
                 return
-            if self.hub.owner.states.get("A", {}).get("generation") != gen:
+            if self.hub.owner.states.get(lane, {}).get("generation") != gen:
                 raise ValueError("绑定已更改，未发送")
             self.hub.save(self.current, self.data.copy())
             self.h.add(self.current, "local", mid, "我", text + info)
@@ -355,7 +507,7 @@ class AgentWindow(Attachments, QMainWindow):
         self.editor.clear()
         self.images.pop(self.current, None)
         self.refresh_images()
-        self.status.setText("已排队 · 等待 Dot A 空闲")
+        self.status.setText(f"已排队 · 等待 Dot {lane} 空闲")
         self.update_controls()
         self.hub.owner.sidebar()
         self.hub.pump()
@@ -374,10 +526,11 @@ class AgentWindow(Attachments, QMainWindow):
             self.status.setText("项目目录不存在")
             return
         menu = QMenu(self)
+        rule = menu.addAction("复制当前通道订阅规则")
         attach = menu.addAction("添加项目文件节选…")
         directory = menu.addAction("添加子目录清单…")
         menu.addSeparator()
-        writable = self.mode.currentData() == "workspace-write"
+        writable = self.mode.currentData() == "workspace-write" or bool(self.session)
         save = menu.addAction("将选中的回复保存为新文件…")
         edit = menu.addAction("用选中的回复替换一段原文…")
         for option in (save, edit):
@@ -387,6 +540,9 @@ class AgentWindow(Attachments, QMainWindow):
             item.setEnabled(writable)
         choice = menu.exec(self.review.mapToGlobal(self.review.rect().topLeft()))
         if choice is None:
+            return
+        if choice == rule:
+            self.copy_rule()
             return
         if choice in checks:
             self.run_check(checks[choice])
@@ -427,13 +583,22 @@ class AgentWindow(Attachments, QMainWindow):
                 if not ok or not old:
                     return
                 action.update(op="replace", old=old)
-            self.status.setText(project(folder, action, writable, self.approve))
+            self.status.setText(
+                project(
+                    folder,
+                    action,
+                    writable,
+                    (lambda *_: True) if self.session else self.approve,
+                )
+            )
         except (ValueError, OSError) as exc:
             self.status.setText("操作未完成，请选择项目内的普通文件 · " + str(exc))
 
-    def run_check(self, name):
+    def run_check(self, name, automatic=False):
         folder = self.data["folder"]
-        if self.mode.currentData() != "workspace-write" or name not in CHECKS:
+        if (
+            not self.session and self.mode.currentData() != "workspace-write"
+        ) or name not in CHECKS:
             return
         program, *args = CHECKS[name]
         exe = shutil.which(
@@ -441,14 +606,22 @@ class AgentWindow(Attachments, QMainWindow):
             path=os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)),
         )
         if not exe:
-            self.status.setText("本机未找到 " + program)
+            if automatic:
+                self.feedback("本机未安装 " + program)
+                return
+            self.end("本机未找到 " + program)
             return
-        if not self.approve(
+        if not self.session and not self.approve(
             "执行检查",
             f"将在本机以当前用户权限运行，项目脚本可能访问项目以外的文件和网络。仅在信任项目时继续。\n\n目录 {folder}\n命令 {exe} {' '.join(args)}",
         ):
             return
+        self.auto_check = automatic
         self.check = QProcess(self)
+        timer = QTimer(self.check)
+        timer.setSingleShot(True)
+        timer.timeout.connect(self.check.kill)
+        timer.start(300000)
         self.check.setWorkingDirectory(folder)
         self.check.setProcessChannelMode(QProcess.MergedChannels)
         self.check.finished.connect(self.checked)
@@ -457,7 +630,7 @@ class AgentWindow(Attachments, QMainWindow):
         self.output = b""
         self.proc = True
         self.update_controls()
-        self.status.setText("本机检查中…")
+        self.status.setText(f"正在执行 {name} · 最多 5 分钟")
         self.check.start(exe, args)
         self.check.closeWriteChannel()
 
@@ -475,12 +648,21 @@ class AgentWindow(Attachments, QMainWindow):
         output = self.output.decode("utf-8", "replace")
         self.check.deleteLater()
         self.check = None
+        if self.auto_check:
+            self.feedback(f"检查退出码 {code}\n" + excerpt(output))
+            return
         self.editor.appendPlainText(
             f"本机检查退出码 {code} · 输出节选\n" + excerpt(output)
         )
         self.end("检查结果已加入草稿，确认前不会发出")
 
     def cancel(self):
+        if self.session:
+            self.mode.setCurrentIndex(0)
+            self.status.setText(
+                "本机授权已撤销。已发出的请求仍会收取回复，不再自动执行。"
+            )
+            self.update_controls()
         if self.check:
             self.check.kill()
         elif self.current in self.hub.queue:
@@ -498,6 +680,7 @@ class AgentWindow(Attachments, QMainWindow):
             self.status.setText("请先停止检查或取消排队")
             event.ignore()
             return
+        self.session = None
         self.hub.windows.pop(self.current, None)
         self.lock.unlock()
         event.accept()

@@ -366,6 +366,7 @@ class Window(Attachments, QMainWindow):
                 if "alias" in data
                 else "旧记录"
             )
+            prefix += " " + data.get("lane", "A") if "alias" in data else ""
             item = QListWidgetItem(
                 icon("child", "#2266d5"),
                 ("● " if key in self.unread else "") + prefix + " · " + data["title"],
@@ -440,7 +441,7 @@ class Window(Attachments, QMainWindow):
                 ),
                 (
                     (
-                        "每个窗口独立续聊，可分别管理项目，Dot A 排队收发"
+                        "独立会话 · A/B 双通道 · 可选择项目自动执行"
                         if key == "home"
                         else "仅聊天 · 需要读写文件或执行命令，请新建 Dot Agent"
                         if key == "new"
@@ -660,8 +661,8 @@ class Window(Attachments, QMainWindow):
                 + " 请核对后再发送。"
             )
             self.states.get(lane, {}).update(sessionBound=False)
-            if lane == "A" and op == "send":
-                self.agents.uncertain()
+            if op == "send":
+                self.agents.uncertain(lane)
         elif op == "send":
             # Send returns a notification receipt, not a complete channel state.
             # Reflect the receipt immediately, then read the authoritative state.
@@ -735,7 +736,7 @@ class Window(Attachments, QMainWindow):
         if s.get("stage") == "answered" and not s.get("seen") and s.get("answer"):
             mid = s["mid"]
             if s["kind"] == "send" and not (
-                lane == "A" and self.agents.receive(gen, mid, s["answer"])
+                self.agents.receive(gen, mid, s["answer"], lane)
             ):
                 key = self.store.finish(gen, mid, s["answer"]) if lane == "A" else None
                 if key:
