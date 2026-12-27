@@ -16,7 +16,8 @@ class ReleaseTests(unittest.TestCase):
         from scripts import build_windows
 
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            # Match the builder when Windows supplies an 8.3 alias for TEMP.
+            root = Path(temp).resolve()
             for i, name in enumerate(("site/.openai/hosting.json", "site/hosting.json", "pairing.dpapi",
                                       "local.sqlite3", "local.log", ".env", "private.pem", "cert.p12",
                                       "settings/credentials.json", "AUTH.json", "chats.sqlite3-wal",
