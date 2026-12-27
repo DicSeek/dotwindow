@@ -20,6 +20,7 @@ class Images(unittest.TestCase):
         self.addCleanup(self.h.db.close)
         self.w = Window(self.h, True)
         self.addCleanup(self.w.close)
+        self.w.set_pool("AB")
         for lane in "AB":
             self.w.apply_state(
                 lane,
@@ -52,6 +53,16 @@ class Images(unittest.TestCase):
         self.assertTrue(w.go.isEnabled())
         w.remove_image(0)
         self.assertFalse(w.go.isEnabled())
+
+    def test_thumbnail_cache_avoids_redecoding_unchanged_draft(self):
+        w = self.w
+        self.assertEqual(len(w.thumbnails), 1)
+        with patch("windowbridge.composer.thumbnail") as decode:
+            w.refresh_images()
+            w.select("A")
+            w.new()
+            decode.assert_not_called()
+        self.assertEqual(len(next(iter(w.thumbnails))), 32)
 
     def test_clipboard_pixmap_preview(self):
         mime = QMimeData()
@@ -165,7 +176,7 @@ class Images(unittest.TestCase):
             "image_mode": "description",
         }
         w.store.finish("test", mid, json.dumps(answer))
-        self.assertIn("A 识图转述", list(self.h.items(w.current, "test"))[-1][1])
+        self.assertIn("主对话识图转述", list(self.h.items(w.current, "test"))[-1][1])
 
     def test_direct_b(self):
         w = self.w

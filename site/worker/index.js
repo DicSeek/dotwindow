@@ -16,7 +16,7 @@ export default {
    article{background:white;border:1px solid #dae3da;border-radius:16px;overflow:hidden;margin:32px 0}
    section{display:flex;justify-content:space-between;flex-wrap:wrap;padding:16px 20px;gap:6px;border-bottom:1px solid #ebefeb}
    code{overflow-wrap:anywhere}time{color:#59746c;font:14px/1.7 monospace}a{color:#126452}
-   </style><small>DOTWINDOW　/　1.2.1</small><h1>连通测试回执</h1>
+   </style><small>DOTWINDOW　/　1.3.2</small><h1>连通测试回执</h1>
    <p>在 Dot 调用 probe() 后，<a href="/">刷新记录</a>，核对编号和 UTC 时间。只显示启用记录功能后的最近 64 次调用。</p>
    <article><section><strong>回执编号 · ${rows.length} 条</strong>UTC</section>
    ${rows.map((r) => `<section><code>${r.receipt}</code><time>${r.utc}</time></section>`).join("") || "<section>暂无回执。打开此页不会生成测试记录。</section>"}</article>
@@ -637,7 +637,8 @@ async function callback(d, sid, verify) {
   return post;
 }
 
-const channelEvents = ["A", "B"].map((lane) => ({
+const lanes = Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+const channelEvents = lanes.map((lane) => ({
   name: "bridge.chat." + lane.toLowerCase(),
   description:
     "Persistent Windows conversation " +
@@ -682,11 +683,94 @@ channelTools.push({
   },
   inputSchema: schema,
 });
+const pairedLanes = ["C", "D", "E", "F"];
+for (const lane of pairedLanes) {
+  const key = lane.toLowerCase();
+  channelTools.push(
+    {
+      name: `bridge_pair_${key}_identity`,
+      description: `Issue a short-lived authenticated ${lane} task pairing proof for its privately supplied UUID challenge. Does not bind or expose messages or session IDs. Only the authorized Windows pairing operation can use it.`,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      inputSchema: {
+        ...schema,
+        properties: { challenge: { type: "string" } },
+        required: ["challenge"],
+      },
+    },
+    {
+      name: `bridge_check_${key}`,
+      description: `Only in the pre-paired separate Windows ${lane} conversation. Claim one pending ${lane} request or test after a no-data wake-up. Reply using the returned reference locally; never forward the contents or reference.`,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: schema,
+    },
+  );
+}
+channelTools.push({
+  name: "bridge_reply_part",
+  description: `Submit one ordered fragment for the current opted-in send only. Use exact ref and contiguous indexes starting at zero. Do not use for tests. Finish once with final=true. This is fragment delivery, not a promise of live model streaming.`,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    ...schema,
+    properties: {
+      ref: { type: "string" },
+      index: { type: "integer", minimum: 0, maximum: 31 },
+      text: { type: "string" },
+      final: { type: "boolean" },
+    },
+    required: ["ref", "index", "text", "final"],
+  },
+});
 const query = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 const getChannel = (env, lane) =>
   query(env, "SELECT * FROM channels WHERE lane=?", lane).first();
+// The channel row is also the turn lease. Keep the terminal MID for clients
+// reconciling durable local history; clear the ticket so late callbacks cannot
+// read or reply to either this turn or its successor.
+const unclaimedStages = "'sending','received','unknown','conversation_reused','conversation_mismatch'";
+const waitingStages = unclaimedStages + ",'taken'";
+const unclaimedMs = 15 * 60 * 1000;
+const claimedMs = 60 * 60 * 1000;
+const release = (stage) =>
+  `stage='${stage}',payload=NULL,answer=NULL,ticket=NULL,seen=0`;
+async function expireTurn(env, r) {
+  const now = Date.now();
+  if (
+    !r?.mid ||
+    (r.stage !== "rejected" &&
+      !["sending", "received", "unknown", "conversation_reused",
+        "conversation_mismatch", "taken"].includes(r.stage)) ||
+    (r.stage === "rejected"
+      ? !r.ticket
+      : r.expires > now && r.updated != null &&
+        r.updated > now - (r.stage === "taken" ? claimedMs : unclaimedMs))
+  )
+    return r;
+  await query(
+    env,
+    `UPDATE channels SET
+      stage=CASE WHEN stage='rejected' THEN stage ELSE 'timed_out' END,
+      payload=NULL,answer=NULL,ticket=NULL,seen=0
+      WHERE lane=? AND owner=? AND generation=? AND mid=?
+      AND ((stage='rejected' AND ticket IS NOT NULL)
+        OR (stage IN (${waitingStages}) AND (expires<=? OR updated IS NULL))
+        OR (stage IN (${unclaimedStages}) AND updated<=?)
+        OR (stage='taken' AND updated<=?))`,
+    r.lane, r.owner, r.generation, r.mid,
+    now, now - unclaimedMs, now - claimedMs,
+  ).run();
+  return getChannel(env, r.lane);
+}
 const hookAAD = (r) =>
   JSON.stringify([r.owner, r.sid, r.generation, r.expires]);
+const pairCAAD = (r, challenge) =>
+  JSON.stringify([`DotWindow pair ${r.lane} v1`, r.owner, r.lane, r.generation, challenge]);
+const pairCProofMs = 5 * 60 * 1000;
+const pairCHex = (value) =>
+  typeof value === "string" && value.length === 64 && /^[0-9a-f]{64}$/.test(value);
 const dataAAD = (r, part) =>
   JSON.stringify([r.owner, r.lane, r.generation, r.mid, part]);
 const uuid = (v) =>
@@ -694,11 +778,71 @@ const uuid = (v) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
     v,
   );
-const validText = (s) =>
+// Only an explicitly opted-in, already paired desktop send can use the
+// advanced text budget. This reuses the existing image envelope budget;
+// ordinary chat, tests and MCP replies retain their original 12,000 bytes.
+const API_TEXT_BYTES = 720000;
+const API_ENVELOPE_BYTES = 732032;
+const PART_SIZE = 16384;
+const BATCH_PARTS = 8;
+const BATCH_BYTES = 32768;
+const REPLY_SIZE = 262144;
+const PART_COUNT = 32;
+const PARTS_PREFIX = "v1parts:";
+const hasParts = (r) => r?.answer?.startsWith(PARTS_PREFIX);
+const readParts = (env, r) => hasParts(r)
+  ? seal(env, dataAAD(r, "out-parts-v1"), r.answer.slice(PARTS_PREFIX.length), true)
+  : null;
+function validPart(s) {
+  if (typeof s !== "string" || !s.length || s.length > PART_SIZE) return false;
+  const bytes = enc.encode(s);
+  return bytes.length <= PART_SIZE &&
+    new TextDecoder("utf-8", {ignoreBOM: true}).decode(bytes) === s;
+}
+async function storePart(env, r, a, ticket, conv) {
+  if (!conv || r.kind !== "send" || !["taken", "answered"].includes(r.stage))
+    return {error: "invalid_reference"};
+  if (r.stage === "taken") {
+    const input = await seal(env, dataAAD(r, "in"), r.payload, true);
+    if (input?.replyPartsVersion !== 1) return {error: "unsupported_reply_parts"};
+  }
+  const existing = await readParts(env, r);
+  const parts = existing?.parts ?? [];
+  if (a.index < parts.length) {
+    return parts[a.index] === a.text && a.final === (existing.done && a.index === parts.length - 1)
+      ? {stored: true, final: a.final, index: a.index}
+      : {error: "reply_part_conflict"};
+  }
+  if (r.stage === "answered") return {error: "already_answered"};
+  if (a.index !== parts.length) return {error: "reply_part_out_of_order"};
+  const bytes = (existing?.bytes ?? 0) + enc.encode(a.text).length;
+  if (bytes > REPLY_SIZE || (bytes === REPLY_SIZE || a.index === PART_COUNT - 1) && !a.final)
+    return {error: "reply_part_limit"};
+  parts.push(a.text);
+  if (a.final && !parts.some((p) => p.trim())) return {error: "invalid_reply"};
+  const entry = {parts, bytes, done: a.final};
+  if (enc.encode(JSON.stringify(entry)).length > 360000)
+    return {error: "reply_part_limit"};
+  const boxed = PARTS_PREFIX + await seal(env, dataAAD(r, "out-parts-v1"), entry);
+  const res = await query(env, `UPDATE channels SET answer=?, stage=?,
+      payload=CASE WHEN ? THEN NULL ELSE payload END
+      WHERE ticket=? AND owner=? AND generation=? AND mid=? AND conversation=?
+        AND stage='taken' AND answer IS ? AND expires>? AND updated>?`,
+    boxed, a.final ? "answered" : "taken", Number(a.final),
+    ticket, r.owner, r.generation, r.mid, conv, r.answer, Date.now(), Date.now() - claimedMs).run();
+  return res.meta.changes
+    ? {stored: true, final: a.final, index: a.index}
+    : {error: "reply_part_state_changed"};
+}
+const validText = (s, limit = 12000) =>
   typeof s === "string" &&
+  s.length <= limit &&
   s.trim() &&
-  enc.encode(s).length <= 12000 &&
+  enc.encode(s).length <= limit &&
   new TextDecoder("utf-8", { ignoreBOM: true }).decode(enc.encode(s)) === s;
+// Keep the NOT NULL epoch column and older desktop clients compatible.
+// Reserve UTC 9999-12-31 for explicit non-expiring subscriptions only.
+const NO_EXPIRY = Date.UTC(9999, 11, 31);
 async function subscribeChannel(msg, env, owner, result, fail) {
   const { name, arguments: a = {}, delivery: d, ttlMs } = msg.params;
   const lane = name.slice(-1).toUpperCase();
@@ -724,8 +868,8 @@ async function subscribeChannel(msg, env, owner, result, fail) {
     ).run();
     return result({});
   }
-  const ttl = ttlMs ?? 86400000;
-  if (!Number.isSafeInteger(ttl) || ttl < 5000)
+  const ttl = ttlMs === undefined ? 86400000 : ttlMs;
+  if (ttl !== null && (!Number.isSafeInteger(ttl) || ttl < 5000))
     return fail(-32602, "Invalid TTL");
   const old = await getChannel(env, lane);
   if (old && old.sid !== sid)
@@ -744,7 +888,8 @@ async function subscribeChannel(msg, env, owner, result, fail) {
   } catch {
     return fail(-32015, "CallbackEndpointError", "challenge_failed");
   }
-  const expires = Date.now() + Math.min(ttl, 86400000);
+  const expires =
+    ttl === null ? NO_EXPIRY : Math.min(Date.now() + ttl, NO_EXPIRY - 1);
   const generation = old?.generation ?? crypto.randomUUID();
   const hook = await seal(env, hookAAD({ owner, sid, generation, expires }), {
     url: d.url,
@@ -774,7 +919,7 @@ async function subscribeChannel(msg, env, owner, result, fail) {
   if (!(await op.run()).meta.changes) return fail(-32000, "Binding changed");
   return result({
     id: sid,
-    refreshBefore: new Date(expires).toISOString(),
+    refreshBefore: ttl === null ? null : new Date(expires).toISOString(),
     cursor: null,
     truncated: false,
   });
@@ -782,7 +927,7 @@ async function subscribeChannel(msg, env, owner, result, fail) {
 async function channelTool(req, env, p, send) {
   const user = req.headers.get("oai-authenticated-user-id")?.trim();
   const a = p.arguments,
-    take = p.name === "bridge_take";
+    take = p.name === "bridge_take", part = p.name === "bridge_reply_part";
   const respond = (value, isError = false) => {
     const blocks = [];
     if (value.text && typeof value.text === "object" && value.text.images) {
@@ -799,6 +944,72 @@ async function channelTool(req, env, p, send) {
     });
   };
   const deny = (error = "invalid_reference") => respond({ error }, true);
+  const pairing = /^bridge_(?:pair_([c-f])_identity|check_([c-f]))$/.exec(p.name);
+  if (pairing) {
+    const issuing = Boolean(pairing[1]);
+    const lane = (pairing[1] || pairing[2]).toUpperCase();
+    if (!user || (issuing
+        ? (!a || typeof a !== "object" || Array.isArray(a) ||
+           Object.keys(a).length !== 1 || a.challenge?.length !== 36 || !uuid(a.challenge))
+        : (a !== undefined &&
+           (!a || typeof a !== "object" || Array.isArray(a) || Object.keys(a).length))))
+      return deny(issuing ? "invalid_pair_c" : "invalid_reference");
+    const owner = await digest("events:" + user);
+    const session = p._meta?.["openai/session"];
+    if (owner !== (await boundOwner(env)) || typeof session !== "string" || !session)
+      return deny("session_required");
+    const conv = await digest(JSON.stringify([owner, session]));
+    const c = await getChannel(env, lane);
+    if (c?.owner !== owner || c.expires <= Date.now()) return deny("inactive");
+    if (c.conversation && c.conversation !== conv) return deny("conversation_mismatch");
+    if (issuing) {
+      if (await query(env,
+        "SELECT lane FROM channels WHERE conversation=? AND lane<>?",
+        conv, lane,
+      ).first()) return deny("conversation_reused");
+      const now = Date.now();
+      if (c.expires <= now) return deny("inactive");
+      const proof = await seal(env, pairCAAD(c, a.challenge), {
+        conversation: conv,
+        expires: Math.min(c.expires, now + pairCProofMs),
+      });
+      return respond({ lane, generation: c.generation, proof });
+    }
+    // Active checks require a separately paired conversation.
+    // In particular, a mismatched or unpaired caller must not run expiry.
+    if (!c.conversation) return deny("pair_required");
+    const now = Date.now();
+    if (!["test", "send"].includes(c.kind) ||
+        (c.kind === "send" && c.passes < 2) ||
+        !c.ticket || c.updated == null ||
+        c.updated <= now - unclaimedMs ||
+        !["sending", "received", "unknown"].includes(c.stage))
+      return respond({ stage: c.stage });
+    const input = await seal(env, dataAAD(c, "in"), c.payload, true);
+    if (c.kind === "test" && typeof input !== "string") return deny("invalid_test");
+    const fragment = c.kind === "send" && input?.replyPartsVersion === 1;
+    const text = fragment
+      ? (input.images ? { text: input.text, images: input.images } : input.text)
+      : input;
+    const ref = crypto.randomUUID(), nextTicket = await digest(ref);
+    const at = Date.now();
+    const claimed = await query(
+      env,
+      "UPDATE OR IGNORE channels SET ticket=?,stage='taken',updated=? WHERE lane=? AND owner=? AND generation=? AND conversation=? AND kind=? AND mid=? AND ticket=? AND expires>? AND updated>? AND stage IN ('sending','received','unknown')",
+      nextTicket, at, lane, owner, c.generation, conv, c.kind, c.mid, c.ticket, at,
+      at - unclaimedMs,
+    ).run();
+    if (!claimed.meta.changes) return deny("already_claimed");
+    return respond({
+      lane,
+      kind: c.kind,
+      ref,
+      text,
+      ...(fragment ? { replyPartsVersion: 1, maxPartBytes: PART_SIZE, maxReplyBytes: REPLY_SIZE } : {}),
+      sessionBound: true,
+      workerVerified: false,
+    });
+  }
   if (p.name === "bridge_check_b") {
     if (!user || Object.keys(a ?? {}).length) return deny();
     const owner = await digest("events:" + user);
@@ -810,7 +1021,9 @@ async function channelTool(req, env, p, send) {
     )
       return deny("session_required");
     const conv = await digest(JSON.stringify([owner, session]));
-    const b = await getChannel(env, "B");
+    const candidate = await getChannel(env, "B");
+    if (candidate?.owner !== owner) return deny("inactive");
+    const b = await expireTurn(env, candidate);
     if (!b || b.owner !== owner || b.expires <= Date.now())
       return deny("inactive");
     if (b.conversation && b.conversation !== conv)
@@ -829,7 +1042,12 @@ async function channelTool(req, env, p, send) {
     )
       return respond({ stage: b.stage });
     if (!b.conversation && b.kind !== "test") return deny();
-    const text = await seal(env, dataAAD(b, "in"), b.payload, true);
+    if (b.kind === "send" && b.passes < 2) return deny("not_verified");
+    const input = await seal(env, dataAAD(b, "in"), b.payload, true);
+    const fragment = b.kind === "send" && input?.replyPartsVersion === 1;
+    const text = fragment
+      ? (input.images ? { text: input.text, images: input.images } : input.text)
+      : input;
     const ref = crypto.randomUUID();
     const claimed = await query(
       env,
@@ -848,6 +1066,7 @@ async function channelTool(req, env, p, send) {
       kind: b.kind,
       ref,
       text,
+      ...(fragment ? { replyPartsVersion: 1, maxPartBytes: PART_SIZE, maxReplyBytes: REPLY_SIZE } : {}),
       sessionBound: true,
       workerVerified: false,
     });
@@ -855,32 +1074,42 @@ async function channelTool(req, env, p, send) {
   if (
     !user ||
     !uuid(a?.ref) ||
-    Object.keys(a).length !== (take ? 1 : 2) ||
-    (!take && !validText(a.reply))
+    Object.keys(a).length !== (take ? 1 : part ? 4 : 2) ||
+    (part ? (!Number.isSafeInteger(a.index) || a.index < 0 || a.index >= PART_COUNT ||
+      !validPart(a.text) || typeof a.final !== "boolean") : !take && !validText(a.reply))
   )
     return deny();
   const owner = await digest("events:" + user);
   if (owner !== (await boundOwner(env))) return deny();
   const ticket = await digest(a.ref);
-  const r = await query(
+  const candidate = await query(
     env,
     "SELECT * FROM channels WHERE ticket=? AND owner=?",
     ticket,
     owner,
   ).first();
-  if (!r || r.expires <= Date.now()) return deny();
   const session = p._meta?.["openai/session"];
   const conv =
     typeof session === "string" && session.length
       ? await digest(JSON.stringify([owner, session]))
       : null;
+  // An event reference never bootstraps a pairing, even for an old test.
+  if (pairedLanes.includes(candidate?.lane) && !candidate.conversation)
+    return deny("unpaired");
+  // The notification may reach root rather than the paired task. A wrong
+  // recipient using the original test ref must not mutate the pending test.
+  if (pairedLanes.includes(candidate?.lane) && candidate.kind === "test" &&
+      candidate.conversation && candidate.conversation !== conv)
+    return deny("conversation_mismatch");
+  const r = await expireTurn(env, candidate);
+  if (!r || r.ticket !== ticket || r.owner !== owner || r.expires <= Date.now())
+    return deny();
   const blocked = async (error) => {
     if (r.kind === "test" && take)
       await query(
         env,
-        "UPDATE channels SET stage=?,updated=? WHERE ticket=? AND stage IN ('sending','received','unknown')",
+        "UPDATE channels SET stage=? WHERE ticket=? AND stage IN ('sending','received','unknown')",
         error,
-        Date.now(),
         ticket,
       ).run();
     return deny(error);
@@ -894,7 +1123,6 @@ async function channelTool(req, env, p, send) {
         "sending",
         "received",
         "unknown",
-        "taken",
         "conversation_reused",
         "conversation_mismatch",
       ].includes(r.stage)
@@ -913,7 +1141,7 @@ async function channelTool(req, env, p, send) {
       return blocked("conversation_reused");
     const claim = await query(
       env,
-      "UPDATE OR IGNORE channels SET stage='taken',conversation=COALESCE(conversation,?),updated=? WHERE ticket=? AND expires>? AND (conversation IS NULL OR conversation=?) AND stage IN ('sending','received','unknown','taken','conversation_reused','conversation_mismatch')",
+      "UPDATE OR IGNORE channels SET stage='taken',conversation=COALESCE(conversation,?),updated=? WHERE ticket=? AND expires>? AND (conversation IS NULL OR conversation=?) AND stage IN ('sending','received','unknown','conversation_reused','conversation_mismatch')",
       conv,
       Date.now(),
       ticket,
@@ -921,14 +1149,22 @@ async function channelTool(req, env, p, send) {
       conv,
     ).run();
     if (!claim.meta.changes) return deny();
+    const input = await seal(env, dataAAD(r, "in"), r.payload, true);
+    const fragment = input?.replyPartsVersion === 1;
     return respond({
       lane: r.lane,
       kind: r.kind,
-      text: await seal(env, dataAAD(r, "in"), r.payload, true),
+      text: fragment ? (input.images ? {text: input.text, images: input.images} : input.text) : input,
+      ...(fragment ? { replyPartsVersion: 1, maxPartBytes: PART_SIZE, maxReplyBytes: REPLY_SIZE } : {}),
       sessionBound: !!conv,
       workerVerified: false,
     });
   }
+  if (part) {
+    const stored = await storePart(env, r, a, ticket, conv);
+    return stored.error ? deny(stored.error) : respond(stored);
+  }
+  if (hasParts(r)) return deny("reply_parts_in_progress");
   if (r.stage === "answered")
     return (await seal(env, dataAAD(r, "out"), r.answer, true)) === a.reply
       ? respond({ stored: true })
@@ -942,7 +1178,7 @@ async function channelTool(req, env, p, send) {
   const answer = await seal(env, dataAAD(r, "out"), a.reply);
   const done = await query(
     env,
-    "UPDATE channels SET answer=?,payload=NULL,stage='answered',passes=passes+?,updated=? WHERE ticket=? AND stage='taken' AND conversation IS ? AND expires>?",
+    "UPDATE channels SET answer=?,payload=NULL,stage='answered',passes=passes+?,updated=? WHERE ticket=? AND stage='taken' AND answer IS NULL AND conversation IS ? AND expires>?",
     answer,
     r.kind === "test" && conv ? 1 : 0,
     Date.now(),
@@ -961,17 +1197,41 @@ async function desktop(req, env) {
   const json = (data) =>
     Response.json(data, { headers: { "cache-control": "no-store" } });
   const a = await req.json();
-  if (!["A", "B"].includes(a?.lane)) return json({ error: "invalid_lane" });
-  const lane = a.lane,
-    r = await getChannel(env, lane);
+  if (!lanes.includes(a?.lane)) return json({ error: "invalid_lane" });
+  const lane = a.lane;
+  // Deployment verification must not poll, acknowledge, or expire a live turn.
+  if (a.op === "capabilities") return json({
+    workerVersion: "1.3.2",
+    apiTextVersion: 1,
+    replyPartsVersion: 1,
+    replyBatchVersion: 1,
+    maxBatchParts: BATCH_PARTS,
+    maxBatchBytes: BATCH_BYTES,
+    cancelVersion: 1,
+  });
+  let r = await getChannel(env, lane);
   if (!r) return json({ stage: "unbound" });
-  if (r.owner !== (await boundOwner(env)))
-    return new Response(null, { status: 403 });
+  const owner = await boundOwner(env);
+  if (r.owner !== owner) return new Response(null, { status: 403 });
+  if (["status", "send", "test", "cancel", "reply_part"].includes(a.op))
+    r = await expireTurn(env, r);
+  if (!r) return json({ stage: "unbound" });
+  if (r.owner !== owner) return new Response(null, { status: 403 });
   const state = {
     imageVersion: 1,
+    apiTextVersion: 1,
+    apiTextMaxBytes: API_TEXT_BYTES,
+    apiEnvelopeMaxBytes: API_ENVELOPE_BYTES,
+    replyPartsVersion: 1,
+    maxPartBytes: PART_SIZE,
+    maxReplyBytes: REPLY_SIZE,
+    cancelVersion: 1,
+    ...(pairedLanes.includes(lane) ? { pairVersion: 1 } : {}),
+    ...(lane === "C" ? { pairCVersion: 1 } : {}),
     lane,
     stage: r.stage,
     expires: r.expires,
+    nonExpiring: r.expires === NO_EXPIRY,
     generation: r.generation,
     passes: r.passes,
     sessionBound: !!r.conversation,
@@ -981,12 +1241,99 @@ async function desktop(req, env) {
     seen: !!r.seen,
     kind: r.kind,
   };
+  // An authenticated desktop may ask for the next batch on its exact lease.
+  // Bound the raw text even when JSON escaping expands every byte sixfold.
+  function batch(reply, start) {
+    const rows = [];
+    let bytes = 0;
+    for (let i = start; i < reply.parts.length && rows.length < BATCH_PARTS; i++) {
+      const text = reply.parts[i];
+      bytes += enc.encode(text).length;
+      if (bytes > BATCH_BYTES) break;
+      rows.push({lane, generation: r.generation, mid: r.mid, index: i, text,
+        final: Boolean(reply.done && i === reply.parts.length - 1)});
+    }
+    return rows;
+  }
   if (a.op === "status") {
-    if (r.answer && !r.seen)
-      state.answer = await seal(env, dataAAD(r, "out"), r.answer, true);
+    const wantBatch = a.batchVersion === 1 && r.generation === a.generation && r.mid === a.mid &&
+      r.kind === "send" && r.expires > Date.now();
+    if (r.answer && !r.seen && r.stage === "answered") {
+      if (hasParts(r)) {
+        const reply = await readParts(env, r);
+        state.replyPartCount = reply.parts.length;
+        state.replyTotalBytes = reply.bytes;
+        if (wantBatch) state.replyBatch = batch(reply, 0);
+      } else state.answer = await seal(env, dataAAD(r, "out"), r.answer, true);
+    } else if (r.stage === "taken" && !r.seen && r.expires > Date.now() && hasParts(r)) {
+      const reply = await readParts(env, r);
+      if (reply && Array.isArray(reply.parts) && reply.parts.length > 0 && !reply.done) {
+        state.replyPartCount = reply.parts.length;
+        state.replyPartialBytes = reply.bytes;
+        state.replyPartial = true;
+        if (wantBatch && Number.isSafeInteger(a.partialFrom) && a.partialFrom >= 0 &&
+            a.partialFrom < reply.parts.length)
+          state.replyBatch = batch(reply, a.partialFrom);
+      }
+    }
     return json(state);
   }
   if (a.generation !== r.generation) return json({ error: "binding_changed" });
+  if (a.op === "reply_part") {
+    if (a.partial !== undefined && typeof a.partial !== "boolean")
+      return json({ error: "reply_part_unavailable" });
+    const allowPartial = a.partial === true;
+    const validStage = r.stage === "answered" || (allowPartial && r.stage === "taken");
+    if (r.mid !== a.mid || !hasParts(r) || !validStage || r.seen || r.expires <= Date.now() ||
+        !Number.isSafeInteger(a.index) || a.index < 0 || a.index >= PART_COUNT)
+      return json({ error: "reply_part_unavailable" });
+    const reply = await readParts(env, r);
+    if (!reply || !Array.isArray(reply.parts) || a.index >= reply.parts.length)
+      return json({ error: "reply_part_unavailable" });
+    if (a.batchVersion === 1) return json({lane, generation: r.generation, mid: r.mid,
+      replyBatch: batch(reply, a.index)});
+    return json({ lane, generation: r.generation, mid: r.mid, index: a.index,
+      text: reply.parts[a.index], final: Boolean(reply.done && a.index === reply.parts.length - 1) });
+  }
+  if (a.op === `pair_${lane.toLowerCase()}`) {
+    if (!pairedLanes.includes(lane) || Object.keys(a).length !== 5 ||
+        a.challenge?.length !== 36 || !uuid(a.challenge) ||
+        typeof a.proof !== "string" || a.proof.length < 64 ||
+        a.proof.length > 512 || a.proof.length % 4 ||
+        /[^A-Za-z0-9+/=]/.test(a.proof))
+      return json({ error: "invalid_pair_c" });
+    let proof;
+    try {
+      proof = await seal(env, pairCAAD(r, a.challenge), a.proof, true);
+    } catch {
+      return json({ error: "invalid_pair_c_proof" });
+    }
+    const now = Date.now(), fingerprint = proof?.conversation;
+    if (!pairCHex(fingerprint) || !Number.isSafeInteger(proof.expires) ||
+        proof.expires > now + pairCProofMs)
+      return json({ error: "invalid_pair_c_proof" });
+    if (proof.expires <= now) return json({ error: "pair_c_proof_expired" });
+    const paired = { ok: true, lane, generation: r.generation, sessionBound: true };
+    if (r.expires <= Date.now()) return json({ error: "cannot_pair_c" });
+    if (r.conversation) return r.conversation === fingerprint
+      ? json(paired) : json({ error: "conversation_mismatch" });
+    const updated = await query(env,
+      "UPDATE OR IGNORE channels SET conversation=? WHERE lane=? AND owner=? AND generation=? AND expires>? AND conversation IS NULL AND passes=0 AND ticket IS NULL AND payload IS NULL AND answer IS NULL AND ((stage='idle' AND mid IS NULL AND kind IS NULL) OR (stage='timed_out' AND mid=? AND kind='test'))",
+      fingerprint, lane, owner, r.generation, now, uuid(r.mid) && r.mid.length === 36 ? r.mid : null,
+    ).run();
+    if (updated.meta.changes) return json(paired);
+    const current = await getChannel(env, lane);
+    if (current?.owner !== owner || current?.generation !== r.generation)
+      return json({ error: "binding_changed" });
+    if (current.expires <= Date.now()) return json({ error: "cannot_pair_c" });
+    if (current.conversation) return current.conversation === fingerprint
+      ? json(paired) : json({ error: "conversation_mismatch" });
+    if (await query(env,
+      "SELECT lane FROM channels WHERE conversation=? AND lane<>?",
+      fingerprint, lane,
+    ).first()) return json({ error: "conversation_reused" });
+    return json({ error: "cannot_pair_c" });
+  }
   if (a.op === "remove") {
     await query(
       env,
@@ -1009,34 +1356,55 @@ async function desktop(req, env) {
     );
   }
   if (!uuid(a.mid)) return json({ error: "invalid_message" });
+  if (a.op === "cancel") {
+    const stopped = await query(
+      env,
+      `UPDATE channels SET ${release("cancelled")},updated=?
+        WHERE lane=? AND owner=? AND generation=? AND mid=?
+        AND stage IN (${waitingStages})`,
+      Date.now(), lane, owner, r.generation, a.mid,
+    ).run();
+    if (!stopped.meta.changes) {
+      const current = await getChannel(env, lane);
+      if (current?.owner !== owner || current?.generation !== r.generation ||
+          current?.mid !== a.mid || current?.stage !== "cancelled")
+        return json({ error: "not_pending" });
+    }
+    return json({ ok: true, stage: "cancelled", mid: a.mid });
+  }
   if (a.op === "ack") {
-    await query(
+    const acked = await query(
       env,
       "UPDATE channels SET seen=1,answer=NULL,ticket=NULL WHERE lane=? AND generation=? AND mid=? AND stage='answered'",
       lane,
       r.generation,
       a.mid,
     ).run();
+    if (
+      r.stage === "answered" &&
+      r.mid === a.mid &&
+      (acked.meta.changes || r.seen)
+    ) {
+      return json({ ...state, seen: true, ok: true });
+    }
     return json({ ok: true });
   }
   if (!["send", "test"].includes(a.op))
     return json({ error: "invalid_operation" });
+  if (a.apiTextVersion !== undefined &&
+      (a.op !== "send" || a.apiTextVersion !== 1))
+    return json({ error: "unsupported_api_transport" });
   if (r.mid === a.mid) return json(state);
   if (r.expires <= Date.now()) return json({ error: "expired" });
-  if (
-    a.op === "send" &&
-    (!validText(a.text) ||
-      !r.conversation ||
-      r.passes < 2 ||
-      !(await query(
-        env,
-        "SELECT lane FROM channels WHERE lane<>? AND owner=? AND passes>=2 AND conversation IS NOT NULL AND expires>?",
-        lane,
-        r.owner,
-        Date.now(),
-      ).first()))
-  )
-    return json({ error: "not_verified" });
+  if (a.op === "send") {
+    if (!r.conversation || r.passes < 2) return json({ error: "not_verified" });
+    if (!validText(a.text, a.apiTextVersion === 1 ? API_TEXT_BYTES : 12000)) {
+      if (a.apiTextVersion === 1 && typeof a.text === "string" &&
+          (a.text.length > API_TEXT_BYTES || enc.encode(a.text).length > API_TEXT_BYTES))
+        return json({ error: "api_text_too_large", maxBytes: API_TEXT_BYTES });
+      return json({ error: "not_verified" });
+    }
+  }
   const text =
     a.op === "test"
       ? "窗桥 " + lane + " · " + crypto.randomUUID() + " ✓"
@@ -1059,18 +1427,23 @@ async function desktop(req, env) {
       images.reduce((n, data) => n + data.length, 0) > 720000)
   )
     return json({ error: "invalid_images" });
-  const payload = await seal(
-    env,
-    dataAAD({ ...r, mid: a.mid }, "in"),
-    images ? { text, images } : text,
-  );
+  if (a.replyPartsVersion !== undefined &&
+      (a.op !== "send" || a.apiTextVersion !== 1 || a.replyPartsVersion !== 1))
+    return json({ error: "unsupported_reply_parts" });
+  const message = a.replyPartsVersion === 1
+    ? { text, ...(images ? { images } : {}), replyPartsVersion: 1 }
+    : images ? { text, images } : text;
+  if (a.apiTextVersion === 1 &&
+      enc.encode(JSON.stringify(message)).length > API_ENVELOPE_BYTES)
+    return json({ error: "api_envelope_too_large", maxBytes: API_ENVELOPE_BYTES });
+  const payload = await seal(env, dataAAD({ ...r, mid: a.mid }, "in"), message);
   const ref = crypto.randomUUID(),
     ticket = await digest(ref);
   const d = await seal(env, hookAAD(r), r.hook, true);
   const post = await callback(d, r.sid, false);
   const claim = await query(
     env,
-    "UPDATE channels SET mid=?,ticket=?,stage='sending',kind=?,payload=?,answer=NULL,updated=?,seen=0 WHERE lane=? AND generation=? AND expires>? AND (stage='idle' OR (stage='answered' AND seen=1)) AND mid IS NOT ?",
+    "UPDATE channels SET mid=?,ticket=?,stage='sending',kind=?,payload=?,answer=NULL,updated=?,seen=0 WHERE lane=? AND generation=? AND expires>? AND (stage IN ('idle','cancelled','timed_out','rejected') OR (stage='answered' AND seen=1)) AND mid IS ?",
     a.mid,
     ticket,
     a.op,
@@ -1079,7 +1452,7 @@ async function desktop(req, env) {
     lane,
     r.generation,
     Date.now(),
-    a.mid,
+    r.mid,
   ).run();
   if (!claim.meta.changes) return json({ error: "busy" });
   const eventId = crypto.randomUUID();
@@ -1092,14 +1465,16 @@ async function desktop(req, env) {
   });
   let stage = "unknown";
   for (const delay of [0, 350, 900]) {
-    if (delay) await pause(delay);
-    const current = await getChannel(env, lane);
-    if (
-      current?.ticket !== ticket ||
-      current.stage !== "sending" ||
-      current.expires <= Date.now()
-    )
-      break;
+    if (delay) {
+      await pause(delay);
+      const current = await getChannel(env, lane);
+      if (
+        current?.ticket !== ticket ||
+        current.stage !== "sending" ||
+        current.expires <= Date.now()
+      )
+        break;
+    }
     try {
       const res = await post(eventId, body);
       if (res.ok) {
@@ -1112,12 +1487,18 @@ async function desktop(req, env) {
       }
     } catch {}
   }
-  await query(
+  const reported = await query(
     env,
-    "UPDATE channels SET stage=?,updated=? WHERE ticket=? AND stage='sending'",
-    stage,
-    Date.now(),
-    ticket,
+    stage === "rejected"
+      ? `UPDATE channels SET ${release("rejected")} WHERE ticket=? AND stage='sending'`
+      : "UPDATE channels SET stage=? WHERE ticket=? AND stage='sending'",
+    ...(stage === "rejected" ? [ticket] : [stage, ticket]),
   ).run();
+  if (!reported.meta.changes) {
+    const current = await getChannel(env, lane);
+    stage = current?.generation === r.generation && current?.mid === a.mid
+      ? current.stage
+      : "unknown";
+  }
   return json({ stage, mid: a.mid });
 }

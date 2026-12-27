@@ -12,11 +12,23 @@ if errorlevel 1 (
   exit /b 1
 )
 if /i "%~1"=="--self-test" goto selftest
+if /i "%~1"=="--api" goto api
 if not "%~1"=="" goto usage
 %runtime% -X utf8 -B -m windowbridge.workspace
 if not errorlevel 1 exit /b 0
 pause
 exit /b 1
+
+:api
+if not "%~3"=="" goto usage
+if "%~2"=="" goto manual
+if /i not "%~2"=="--api-auto-approve" goto usage
+%runtime% -X utf8 -B -m windowbridge.workspace --api --api-auto-approve
+exit /b %errorlevel%
+
+:manual
+%runtime% -X utf8 -B -m windowbridge.workspace --api
+exit /b %errorlevel%
 
 :selftest
 %runtime% -X utf8 -B -m windowbridge.workspace --self-test
@@ -31,5 +43,5 @@ exit /b %errorlevel%
 exit /b %errorlevel%
 
 :usage
-echo DotWindow.cmd [--setup ^| --version ^| --self-test]
+echo DotWindow.cmd [--setup ^| --version ^| --self-test ^| --api [--api-auto-approve]]
 exit /b 2

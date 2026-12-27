@@ -17,6 +17,104 @@ class ConfigurationTests(unittest.TestCase):
         self.local = Path(tmp) / "首次 使用"
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.local)))
 
+    def test_packaged_and_desktop_share_config_history_and_lock_path(self):
+        direct = config.profile()
+        cached = self.local / "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/DotWindow"
+        direct.mkdir(parents=True)
+        (direct / "chats.sqlite3").touch()
+        cached.mkdir(parents=True)
+        stored = cached / "site.dpapi"
+        stored.touch()
+        self.assertEqual(config.profile(), cached)
+        self.assertEqual(config.settings(), stored)
+        with self.assertRaises(FileExistsError):
+            config.install("other.chatgpt.site", "example")
+        native = direct / "site.dpapi"
+        native.hardlink_to(stored)
+        self.assertEqual(config.profile(), cached)
+        native.unlink()
+        native.touch()
+        self.assertEqual(config.profile(), direct)
+
+    def test_private_worker_check_is_explicit_capabilities_only_and_redacts_errors(self):
+        from windowbridge.worker_check import check_worker
+
+        success = {
+            "workerVersion": __version__, "apiTextVersion": 1, "replyPartsVersion": 1,
+            "replyBatchVersion": 1, "maxBatchParts": 8, "maxBatchBytes": 32768, "cancelVersion": 1,
+        }
+        with patch("windowbridge.worker_check.request", return_value=success) as call:
+            self.assertTrue(check_worker()[0])
+            call.assert_called_once_with("A", "capabilities")
+            for reply in ({"error": "binding_changed"}, dict(success, replyBatchVersion=True),
+                          {"workerVersion": "private canary"}, None):
+                call.return_value = reply
+                matched, message = check_worker()
+                self.assertFalse(matched)
+                self.assertNotIn("private canary", message)
+            for err in (ConnectionError(403), FileNotFoundError(), RuntimeError("private canary")):
+                call.side_effect = err
+                matched, message = check_worker()
+                self.assertFalse(matched)
+                self.assertNotIn("private canary", message)
+            for status in (401, 403, 503):
+                call.side_effect = ConnectionError(status, "private canary")
+                matched, message = check_worker()
+                self.assertFalse(matched)
+                self.assertIn(f"HTTP {status}", message)
+                self.assertNotIn("private canary", message)
+
+    def test_packaged_wizard_review_save_reopen_and_manual_check(self):
+        from desktop import Pairing, QApplication, QLineEdit, QMessageBox
+
+        app = QApplication.instance() or QApplication([])
+        first = Pairing(self.local)
+        self.addCleanup(first.close)
+        self.assertTrue(first.check.isHidden())
+        self.assertEqual(first.token.echoMode(), QLineEdit.Password)
+        first.host.setText("https://example.chatgpt.site/")
+        first.token.setText("fixture-credential")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            first.submit()
+        self.assertFalse(config.settings().exists())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            first.submit()
+        stored = config.settings().read_bytes()
+        self.assertFalse(first.token.text())
+        self.assertTrue(first.token.isHidden())
+        self.assertTrue(first.digest.isReadOnly())
+        self.assertTrue(first.check.isEnabled())
+        self.assertEqual(first.digest.text(), hashlib.sha256(config.load_site()[2].encode()).hexdigest())
+        with patch("desktop.check_worker", return_value=(True, "fixture OK")) as remote:
+            again = Pairing(self.local)
+            self.addCleanup(again.close)
+            app.processEvents()
+            self.assertEqual(again.digest.text(), first.digest.text())
+            self.assertNotIn("fixture-credential", again.description.text())
+            remote.assert_not_called()
+            again.check_site()
+            again.check_site()
+            again.check_result.result(timeout=2)
+            again.finish_check()
+            remote.assert_called_once_with()
+            self.assertEqual(again.status.text(), "fixture OK")
+            self.assertTrue(again.check.isEnabled())
+        self.assertEqual(config.settings().read_bytes(), stored)
+
+    def test_unreadable_pairing_is_preserved_and_cannot_be_overwritten_by_the_wizard(self):
+        from desktop import Pairing, QApplication
+
+        app = QApplication.instance() or QApplication([])
+        config.profile().mkdir(parents=True)
+        config.settings().write_bytes(b"unreadable fixture")
+        dialog = Pairing(self.local)
+        self.addCleanup(dialog.close)
+        app.processEvents()
+        self.assertTrue(dialog.save.isHidden())
+        self.assertTrue(dialog.check.isHidden())
+        self.assertTrue(dialog.digest.isHidden())
+        self.assertEqual(config.settings().read_bytes(), b"unreadable fixture")
+
     def test_normalize_origin(self):
         self.assertEqual(
             config.site_host("https://DEMO.test.chatgpt.site/"),

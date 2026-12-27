@@ -92,6 +92,7 @@ class ReplyTests(unittest.TestCase):
         self.addCleanup(self.h.db.close)
         self.w = Window(self.h, True)
         self.addCleanup(self.w.close)
+        self.w.set_pool("AB")
         self.state = {
             "stage": "idle",
             "sessionBound": True,
@@ -136,6 +137,9 @@ class ReplyTests(unittest.TestCase):
         self.assertFalse(w.available("A"))
         self.assertTrue(w.available("B"))
         w.new()
+        self.assertIn("通过 B", w.note.text())
+        w.states["B"]["passes"] = 0
+        w.update_controls()
         self.assertIn("另一条消息", w.note.text())
 
     def test_queued_reply_visible_before_ack(self):
@@ -176,3 +180,257 @@ class ReplyTests(unittest.TestCase):
                 "A", dict(self.state, stage="taken", mid="m", seen=False)
             )
             read.assert_not_called()
+
+    def test_ack_fast_path_skips_followup_poll_and_legacy_falls_back(self):
+        w = self.w
+        full_ack = dict(self.state, lane="A", stage="answered", mid="m1", seen=True, ok=True)
+        with patch("windowbridge.workspace.request") as req:
+            emitted = []
+            w.completed.connect(lambda l, t, r: emitted.append((l, r)))
+            w.task("A", "ack", lambda: full_ack)
+            deadline = time.monotonic() + 2
+            while not emitted and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+            req.assert_not_called()
+            self.assertEqual(emitted[-1][1]["seen"], True)
+
+        # Legacy Worker returning only {ok: true} still triggers authoritative status read.
+        emitted.clear()
+        with patch("windowbridge.workspace.request", return_value=full_ack) as req:
+            w.task("A", "ack", lambda: {"ok": True})
+            deadline = time.monotonic() + 2
+            while not emitted and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+            req.assert_called_once_with("A")
+            self.assertEqual(emitted[-1][1]["seen"], True)
+
+    def test_desktop_polling_tightens_taken_and_keeps_idle_warm(self):
+        from types import SimpleNamespace
+
+        w = self.w
+        owned = {"A": object()}
+        w.native_api = SimpleNamespace(
+            pending=SimpleNamespace(desktop_priority=True),
+            owned=owned,
+            state=lambda lane, s: True,
+            is_held=lambda lane: lane in owned,
+        )
+        t0 = time.monotonic()
+        w.tickets["A"] = "t1"
+        w.busy["A"] = "poll"
+        w.on_result("A", "t1", dict(self.state, stage="taken", mid="m1", seen=False))
+        self.assertLessEqual(w.next["A"] - t0, 0.20)
+
+        t1 = time.monotonic()
+        w.tickets["A"] = "t2"
+        w.busy["A"] = "poll"
+        w.on_result("A", "t2", dict(self.state, stage="received", mid="m1", seen=False))
+        self.assertGreaterEqual(w.next["A"] - t1, 0.20)
+        self.assertLessEqual(w.next["A"] - t1, 0.35)
+
+        w.native_api.owned.clear()
+        t2 = time.monotonic()
+        w.tickets["A"] = "t3"
+        w.busy["A"] = "poll"
+        w.on_result("A", "t3", dict(self.state, stage="idle", seen=True))
+        self.assertGreaterEqual(w.next["A"] - t2, 17.5)
+        self.assertLessEqual(w.next["A"] - t2, 18.5)
+
+    def test_single_pickup_speed_ranking_and_continuation_affinity(self):
+        import hashlib
+
+        from windowbridge.api.agent_history import CallJournal
+        from windowbridge.api.agent_turn import AgentConfig, prepare_agent
+        from windowbridge.api.runtime import NativeRuntime
+        from windowbridge.api.workspace_controller import NativeController
+
+        now = [1000.0]
+        rt = NativeRuntime(lanes=("A", "E"), clock=lambda: now[0])
+        self.addCleanup(rt.close)
+        rt.desktop_priority = True
+        live = {"A": "genA", "E": "genE"}
+        digest = hashlib.sha256(b"speed-affinity").hexdigest()
+
+        # Lane A completes once fast (10s); Lane E completes once slower (24s).
+        for lane, pickup_s in (("A", 10.0), ("E", 24.0)):
+            rt.scheduler.submit("u", "responses", digest, lanes=(lane,))
+            lease = rt.scheduler.reserve(live)
+            rt.scheduler.dispatch(lease)
+            rt.scheduler.sent(lease)
+            now[0] += pickup_s
+            rt.scheduler.taken(lease)
+            rt.scheduler.finish(lease, "completed")
+            rt.scheduler.acknowledge(lease)
+
+        # Even with 1 pickup on E, fast A MUST beat slower E on single turns.
+        rt.scheduler.submit("u", "responses", digest, lanes=("A", "E"))
+        picked = rt.scheduler.reserve(live, prefer_success=True)
+        self.assertEqual(picked.lane, "A")
+        rt.scheduler.dispatch(picked)
+        rt.scheduler.finish(picked, "completed")
+        rt.scheduler.acknowledge(picked)
+
+        # Continuation affinity: follow-up turn prefers warm lane and waits briefly during ack.
+        w = self.w
+        w.lanes = "AE"
+        for lane in ("A", "E"):
+            w.apply_state(lane, dict(self.state, lane=lane, generation="gen" + lane))
+        ctl = NativeController(w, rt, ("A", "E"), auto_approve=True)
+        w.native_api = ctl
+        cfg = AgentConfig(frozenset({"exec"}))
+        journal = CallJournal()
+        c1 = prepare_agent(
+            {
+                "model": "gpt-6.2-astra",
+                "store": False,
+                "prompt_cache_key": "sess-aff",
+                "input": [{"role": "user", "content": "hi"}],
+            },
+            cfg, journal, "u", candidates=(("A", "genA"), ("E", "genE")), desktop=True,
+        )
+        c1.agent_turn = (c1.agent_turn[0] + ("E", "genE"), c1.agent_turn[1], c1.agent_turn[2])
+        c1.verified_child_handle = "handle-on-e"
+        ctl.continuations.remember(c1, [], time.time(), assistant_text="hello back")
+
+        c2 = prepare_agent(
+            {
+                "model": "gpt-6.2-astra",
+                "store": False,
+                "prompt_cache_key": "sess-aff",
+                "input": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "hello back"},
+                    {"role": "user", "content": "follow up"},
+                ],
+            },
+            cfg, journal, "u", candidates=(("A", "genA"), ("E", "genE")), desktop=True,
+        )
+        rt.admit(c2, owner="u", operation="responses", digest=digest, lanes=("A", "E"))
+
+        # While E is finishing ack, c2 defers rather than cold-starting on A.
+        w.busy["E"] = "ack"
+        with patch.object(ctl, "_drive") as drive:
+            ctl.pump()
+            drive.assert_not_called()
+
+        # Once E finishes ack, c2 picks E (warm continuation) even though A is faster!
+        w.busy.pop("E", None)
+        with patch.object(ctl, "_drive") as drive:
+            ctl.pump()
+            drive.assert_called_once()
+            self.assertEqual(drive.call_args.args[1], "E")
+
+    def test_desktop_pacing_uses_execution_age_and_only_new_fragments_reset(self):
+        from types import SimpleNamespace
+
+        w = self.w
+        call = SimpleNamespace(native_reserved_at=1000, native_admitted_at=100)
+        w.native_api = SimpleNamespace(
+            pending=SimpleNamespace(desktop_priority=True), owned={"A": call},
+            is_held=lambda lane: True, state=lambda lane, state: True,
+        )
+
+        def delay(age, stage="taken", **extra):
+            now = 1000 + age
+            w.busy["A"], w.tickets["A"] = "poll", age
+            with patch("windowbridge.workspace.time.monotonic", return_value=now):
+                w.on_result("A", age, dict(self.state, stage=stage, mid="native", **extra))
+            self.assertNotIn("A", w.turns)
+            return round(w.next["A"] - now, 2)
+
+        for age, received, taken in (
+            (0, 0.25, 0.12), (5, 0.5, 0.25), (15, 1, 0.5),
+            (30, 2, 1), (60, 4, 2), (120, 4, 4), (290, 4, 4),
+        ):
+            self.assertEqual(delay(age, "received"), received)
+            self.assertEqual(delay(age), taken)
+        self.assertEqual(delay(291, replyPartial=True, replyPartCount=1), 0.12)
+        self.assertEqual(delay(310, replyPartial=True, replyPartCount=1), 0.5)
+        self.assertEqual(delay(311, replyPartial=True, replyPartCount=2), 0.12)
+        self.assertEqual(delay(400, replyPartial=True, replyPartCount=1), 2)
+        self.assertEqual(delay(401, replyPartial=True, replyPartCount=99), 2)
+        w.native_api.owned.clear()
+        self.assertEqual(delay(402, "idle"), 18)
+        self.assertEqual(delay(420, "idle"), 35)
+
+    def test_idle_timers_slow_down_and_admission_wakes_dispatch_immediately(self):
+        from PySide6.QtCore import QTimer
+
+        from windowbridge.api.runtime import NativeRuntime
+        from windowbridge.api.workspace_controller import NativeController
+        from windowbridge.responses_api import Call
+
+        rt = NativeRuntime()
+        self.addCleanup(rt.close)
+        rt.desktop_priority = True
+        w = self.w
+        w.native_timer = QTimer(w)
+        w.native_api = NativeController(w, rt, ("A",), auto_approve=True)
+        w.native_wake.connect(w.pump_api)
+        rt.wake = w.native_wake.emit
+        w.pump_api()
+        self.assertEqual((w.native_timer.interval(), w.timer.interval()), (500, 500))
+        with patch.object(w.native_api, "_drive") as drive:
+            call = Call("wake")
+            rt.admit(call, owner="u", operation="responses", digest="a" * 64)
+            drive.assert_called_once_with(call, "A")
+            self.assertEqual((w.native_timer.interval(), w.timer.interval()), (40, 50))
+        call.finish(409, {})
+        w.pump_api()
+        self.assertEqual((w.native_timer.interval(), w.timer.interval()), (500, 500))
+
+    def test_blocked_or_deferred_queue_skips_scheduler_transactions(self):
+        from windowbridge.api.runtime import NativeRuntime
+        from windowbridge.responses_api import Call
+
+        rt = NativeRuntime(lanes=("A", "B"))
+        self.addCleanup(rt.close)
+        call = Call("only A")
+        rid, _ = rt.admit(call, owner="u", operation="responses", digest="a" * 64, lanes=("A",))
+        statements = []
+        rt.scheduler.db.set_trace_callback(statements.append)
+        for _ in range(50):
+            self.assertIsNone(rt.get_for({"B": "g"}))
+            self.assertIsNone(rt.get_for({"A": "g"}, extra_deferred={rid}))
+        self.assertEqual(statements, [])
+        self.assertEqual(rt.get_for({"A": "g"}), (call, "A"))
+
+    def test_idle_pump_and_repeated_taken_do_not_open_journal_transactions(self):
+        from windowbridge.api.runtime import NativeRuntime
+        from windowbridge.api.workspace_controller import NativeController
+        from windowbridge.responses_api import Call
+
+        rt = NativeRuntime()
+        self.addCleanup(rt.close)
+        rt.desktop_priority = True
+        w = self.w
+        api = w.native_api = NativeController(w, rt, ("A",), auto_approve=True)
+        statements = []
+        rt.scheduler.db.set_trace_callback(statements.append)
+        for _ in range(50):
+            api.pump()
+            w.update_controls()
+        self.assertEqual(statements, [])
+        call = Call("fixture")
+        rt.admit(call, owner="u", operation="responses", digest="c" * 64)
+        rt.get_for({"A": "g"})
+        rt.dispatch(call)
+        rt.sent(call)
+        call.route = ("A", "g", call.native_lease.mid)
+        api.owned["A"] = call
+        state = dict(self.state, stage="taken", mid=call.route[2], cancelVersion=1)
+        w.apply_state("A", state)
+        api.pump()
+        statements.clear()
+        for _ in range(50):
+            w.apply_state("A", state)
+            api.pump()
+        self.assertEqual(statements, [])
+        self.assertTrue(api.cancel_active("A"))
+        with patch.object(w, "task") as task:
+            api.pump()
+            api.pump()
+            task.assert_called_once()
+            self.assertEqual(task.call_args.args[:2], ("A", "cancel"))

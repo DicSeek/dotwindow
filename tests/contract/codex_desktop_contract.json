@@ -1,0 +1,811 @@
+{
+  "codex_version": "codex-cli 0.179.0-alpha.5.1",
+  "layer": "L1",
+  "modes": {
+    "app_server": {
+      "client_metadata_keys": [
+        "originator",
+        "root_turn_id",
+        "session_id",
+        "thread_id",
+        "turn_id",
+        "x-codex-installation-id",
+        "x-codex-turn-metadata",
+        "x-codex-window-id"
+      ],
+      "input_item_types": [
+        [
+          "additional_tools",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "user"
+        ],
+        [
+          "message",
+          "user"
+        ]
+      ],
+      "parseable_tools": [
+        "clock.sleep",
+        "collaboration.interrupt_agent",
+        "collaboration.list_agents",
+        "collaboration.wait_agent",
+        "functions.exec",
+        "functions.list_agent_models",
+        "functions.request_user_input_async",
+        "functions.send_message_to_user_async",
+        "functions.wait"
+      ],
+      "profile_values": {
+        "include": [
+          "reasoning.encrypted_content"
+        ],
+        "model": "gpt-6.2-astra",
+        "parallel_tool_calls": false,
+        "reasoning": {
+          "context": "all_turns",
+          "effort": "medium"
+        },
+        "store": false,
+        "stream": true,
+        "text": {
+          "verbosity": "low"
+        },
+        "tool_choice": "auto"
+      },
+      "rejected_tools": {
+        "collaboration.followup_task": {
+          "code": "unsupported_protected_tool_schema",
+          "param": "tools.parameters"
+        },
+        "collaboration.send_message": {
+          "code": "unsupported_protected_tool_schema",
+          "param": "tools.parameters"
+        },
+        "collaboration.spawn_agent": {
+          "code": "unsupported_protected_tool_schema",
+          "param": "tools.parameters"
+        }
+      },
+      "tool_count": 12,
+      "tool_schema_keywords": {
+        "clock.sleep": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.followup_task": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "encrypted",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.interrupt_agent": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.list_agents": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.send_message": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "encrypted",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.spawn_agent": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "encrypted",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.wait_agent": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.exec": {
+          "keys": [
+            "definition",
+            "syntax",
+            "type"
+          ],
+          "type": "custom"
+        },
+        "functions.list_agent_models": {
+          "keys": [
+            "additionalProperties",
+            "properties",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.request_user_input_async": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "items",
+            "minItems",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.send_message_to_user_async": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.wait": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        }
+      },
+      "tools": [
+        {
+          "fields": [
+            "description",
+            "format",
+            "name",
+            "type"
+          ],
+          "name": "exec",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "custom"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "wait",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "request_user_input_async",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "send_message_to_user_async",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "list_agent_models",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "sleep",
+          "namespace": [
+            "clock"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "followup_task",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "interrupt_agent",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "list_agents",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "send_message",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "spawn_agent",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "wait_agent",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        }
+      ],
+      "user_agent_prefix": "dotwindow_m0_contract/0.179.0-alpha.5.1",
+      "wire_fields": [
+        "client_metadata",
+        "include",
+        "input",
+        "model",
+        "parallel_tool_calls",
+        "prompt_cache_key",
+        "reasoning",
+        "store",
+        "stream",
+        "text",
+        "tool_choice"
+      ]
+    },
+    "exec": {
+      "client_metadata_keys": [
+        "originator",
+        "root_turn_id",
+        "session_id",
+        "thread_id",
+        "turn_id",
+        "x-codex-installation-id",
+        "x-codex-turn-metadata",
+        "x-codex-window-id"
+      ],
+      "input_item_types": [
+        [
+          "additional_tools",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "developer"
+        ],
+        [
+          "message",
+          "user"
+        ],
+        [
+          "message",
+          "user"
+        ]
+      ],
+      "parseable_tools": [
+        "clock.sleep",
+        "collaboration.interrupt_agent",
+        "collaboration.list_agents",
+        "collaboration.wait_agent",
+        "functions.exec",
+        "functions.list_agent_models",
+        "functions.request_user_input_async",
+        "functions.send_message_to_user_async",
+        "functions.wait"
+      ],
+      "profile_values": {
+        "include": [
+          "reasoning.encrypted_content"
+        ],
+        "model": "gpt-6.2-astra",
+        "parallel_tool_calls": false,
+        "reasoning": {
+          "context": "all_turns",
+          "effort": "low"
+        },
+        "store": false,
+        "stream": true,
+        "text": {
+          "verbosity": "low"
+        },
+        "tool_choice": "auto"
+      },
+      "rejected_tools": {
+        "collaboration.followup_task": {
+          "code": "unsupported_protected_tool_schema",
+          "param": "tools.parameters"
+        },
+        "collaboration.send_message": {
+          "code": "unsupported_protected_tool_schema",
+          "param": "tools.parameters"
+        },
+        "collaboration.spawn_agent": {
+          "code": "unsupported_protected_tool_schema",
+          "param": "tools.parameters"
+        }
+      },
+      "tool_count": 12,
+      "tool_schema_keywords": {
+        "clock.sleep": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.followup_task": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "encrypted",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.interrupt_agent": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.list_agents": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.send_message": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "encrypted",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.spawn_agent": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "encrypted",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "collaboration.wait_agent": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.exec": {
+          "keys": [
+            "definition",
+            "syntax",
+            "type"
+          ],
+          "type": "custom"
+        },
+        "functions.list_agent_models": {
+          "keys": [
+            "additionalProperties",
+            "properties",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.request_user_input_async": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "items",
+            "minItems",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.send_message_to_user_async": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        },
+        "functions.wait": {
+          "keys": [
+            "additionalProperties",
+            "description",
+            "properties",
+            "required",
+            "type"
+          ],
+          "type": "function"
+        }
+      },
+      "tools": [
+        {
+          "fields": [
+            "description",
+            "format",
+            "name",
+            "type"
+          ],
+          "name": "exec",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "custom"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "wait",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "request_user_input_async",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "send_message_to_user_async",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "list_agent_models",
+          "namespace": [
+            "functions"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "sleep",
+          "namespace": [
+            "clock"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "followup_task",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "interrupt_agent",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "list_agents",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "send_message",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "spawn_agent",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        },
+        {
+          "fields": [
+            "description",
+            "name",
+            "parameters",
+            "strict",
+            "type"
+          ],
+          "name": "wait_agent",
+          "namespace": [
+            "collaboration"
+          ],
+          "source": "additional_tools",
+          "type": "function"
+        }
+      ],
+      "user_agent_prefix": "codex_exec/0.179.0-alpha.5.1",
+      "wire_fields": [
+        "client_metadata",
+        "include",
+        "input",
+        "model",
+        "parallel_tool_calls",
+        "prompt_cache_key",
+        "reasoning",
+        "store",
+        "stream",
+        "text",
+        "tool_choice"
+      ]
+    }
+  },
+  "schema_version": 1,
+  "websocket_requested": false,
+  "wire_api": "responses"
+}

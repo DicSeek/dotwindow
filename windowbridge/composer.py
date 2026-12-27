@@ -1,7 +1,9 @@
 """Local attachment drafts and compact model menus."""
 
 import base64
+import hashlib
 import json
+from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QIODevice, QPoint, QRectF, QSize, Qt
@@ -19,29 +21,61 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .protect import protect, unprotect
+from .protect import protect
 
 
 class Picker(QComboBox):
-    def __init__(self, title, model=False):
+    def __init__(self, title, model=False, kind=""):
+        self.kind = kind
         super().__init__()
         self.caption = title
         self.is_model = model
         self.setAccessibleName(title)
         self.setToolTip(title)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(166 if model else 85, 34)
+        self.setFixedSize(
+            {"mode": 148, "lane": 104}.get(kind, 166 if model else 85), 34
+        )
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
+        danger = self.kind == "mode" and self.currentData() == "project-auto"
+        hover = self.isEnabled() and (self.underMouse() or self.hasFocus())
         p.setBrush(
-            QColor("#e8eef8" if self.underMouse() or self.hasFocus() else "#f4f6f9")
+            QColor(
+                ("#ffe4bf" if hover else "#fff0da")
+                if danger
+                else ("#e5edf9" if hover else "#f1f4f9")
+            )
         )
         p.drawRoundedRect(QRectF(self.rect()), 17, 17)
-        p.setPen(QPen(QColor("#4266a2"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        if self.is_model:
+        p.setPen(
+            QPen(
+                QColor("#b9570c" if danger else "#4266a2"),
+                1.6,
+                Qt.SolidLine,
+                Qt.RoundCap,
+                Qt.RoundJoin,
+            )
+        )
+        if self.kind == "mode":
+            p.drawPolygon(
+                [
+                    QPoint(18, 9),
+                    QPoint(25, 12),
+                    QPoint(24, 19),
+                    QPoint(18, 25),
+                    QPoint(12, 19),
+                    QPoint(11, 12),
+                ]
+            )
+            p.drawPolyline([QPoint(15, 16), QPoint(17, 18), QPoint(21, 14)])
+        elif self.kind == "lane":
+            p.drawEllipse(QPoint(17, 17), 6, 6)
+            p.drawEllipse(QPoint(17, 17), 1, 1)
+        elif self.is_model:
             for y in (11, 15, 19):
                 p.drawPolyline(
                     [QPoint(11, y + 2), QPoint(18, y + 5), QPoint(25, y + 2)]
@@ -53,14 +87,22 @@ class Picker(QComboBox):
         x = self.width() - 15
         p.setPen(QPen(QColor("#67778d"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawPolyline([QPoint(x - 4, 15), QPoint(x, 19), QPoint(x + 4, 15)])
-        p.setPen(QColor("#253650"))
+        p.setPen(
+            QColor(
+                "#a44208" if danger else "#253650" if self.isEnabled() else "#5b708b"
+            )
+        )
         p.drawText(
             31,
             0,
             self.width() - 53,
             34,
             Qt.AlignVCenter | Qt.AlignLeft,
-            self.currentText().split(" · ")[0],
+            (
+                "审核后修改"
+                if self.currentData() == "workspace-write"
+                else self.currentText().split(" · ")[0]
+            ),
         )
         p.end()
 
@@ -75,6 +117,7 @@ class Picker(QComboBox):
             QMenu::item:selected {background:#edf3fd;color:#174fb4}
             QMenu::item:disabled {color:#8994a4;font-size:12px}
         """)
+        menu.setToolTipsVisible(True)
         menu.addAction(self.caption).setEnabled(False)
         mark = QPixmap(32, 32)
         mark.fill(Qt.transparent)
@@ -90,6 +133,8 @@ class Picker(QComboBox):
             if i == self.currentIndex():
                 a.setIcon(QIcon(mark))
             a.setEnabled(self.model().item(i).isEnabled())
+            if tip := self.itemData(i, Qt.ToolTipRole):
+                a.setToolTip(tip)
             a.setData(i)
         return menu
 
@@ -100,6 +145,8 @@ class Picker(QComboBox):
                 self.width() - menu.sizeHint().width(), -menu.sizeHint().height() - 6
             )
         )
+        if self.kind == "lane":
+            pos = self.mapToGlobal(QPoint(0, self.height() + 5))
         action = menu.exec(pos)
         if action:
             self.setCurrentIndex(action.data())
@@ -157,17 +204,32 @@ def encode_image(source):
     raise ValueError("无法压缩图片，请换一张较小的图片。")
 
 
-def preview(owner, data):
-    # Keep only a thumbnail decoded while browsing long conversations.
-    jpeg = base64.b64decode(data)
+def thumbnail(jpeg):
     buf = QBuffer()
     buf.setData(jpeg)
     buf.open(QIODevice.ReadOnly)
     reader = QImageReader(buf, b"jpeg")
     target = reader.size().scaled(148, 124, Qt.KeepAspectRatio)
     reader.setScaledSize(target.expandedTo(QSize(1, 1)))
+    return QIcon(QPixmap.fromImage(reader.read()))
+
+
+def preview(owner, data):
+    # Do not cache original images, or API approval previews from dialogs.
+    jpeg = base64.b64decode(data)
+    cache = getattr(owner, "thumbnails", None)
+    if cache is None:
+        icon = thumbnail(jpeg)
+    else:
+        key = hashlib.sha256(jpeg).digest()
+        if key not in cache:
+            cache[key] = thumbnail(jpeg)
+            if len(cache) > 48:
+                cache.popitem(last=False)
+        cache.move_to_end(key)
+        icon = cache[key]
     button = QPushButton()
-    button.setIcon(QIcon(QPixmap.fromImage(reader.read())))
+    button.setIcon(icon)
     button.setIconSize(QSize(74, 62))
     button.setFixedSize(84, 72)
     button.setToolTip("查看发送版本")
@@ -212,9 +274,7 @@ def files(mime):
 class Attachments:
     def init_images(self, layout):
         self.images = {}
-        self.h.db.execute(
-            "CREATE TABLE IF NOT EXISTS photos(mid TEXT PRIMARY KEY, data BLOB NOT NULL)"
-        )
+        self.thumbnails = OrderedDict()
         self.strip = QWidget()
         self.tiles = QHBoxLayout(self.strip)
         self.tiles.setContentsMargins(0, 0, 0, 0)
@@ -303,16 +363,7 @@ class Attachments:
             (mid, protect(json.dumps(images).encode())),
         )
 
-    def chat_rows(self, key, gen):
-        for side, body, photos in self.h.db.execute(
-            """SELECT m.side,m.body,p.data FROM messages m LEFT JOIN photos p ON p.mid=m.mid
-               WHERE m.lane=? AND m.generation=? ORDER BY m.rowid""",
-            (key, gen),
-        ):
-            yield (
-                side,
-                unprotect(body).decode(),
-                json.loads(unprotect(photos))
-                if photos and side.startswith("我")
-                else [],
-            )
+    def chat_rows(self, key, gen, *, before=None):
+        rows, _ = self.h.page(key, gen, before=before)
+        for _rowid, side, body, photos in rows:
+            yield side, body, photos

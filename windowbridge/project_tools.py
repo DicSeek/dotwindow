@@ -115,6 +115,22 @@ def read_file(path):
 
 def project(folder, action, writable, approve):
     op = action["op"]
+    if op == "check":
+        import subprocess
+
+        name = action.get("name")
+        if not writable or name not in CHECKS:
+            raise ValueError("无此预设检查权限")
+        root = Path(folder).resolve(strict=True)
+        try:
+            result = subprocess.run(
+                CHECKS[name], cwd=root, capture_output=True, timeout=120,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("预设检查未能完成") from exc
+        output = (result.stdout + result.stderr).decode("utf-8", "replace")
+        return f"exit_code={result.returncode}\n" + excerpt(output)
     path = resolve(folder, action.get("path"))
     if op == "list":
         files = sorted(

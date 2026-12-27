@@ -20,12 +20,12 @@ py -3.13 -m venv .venv
 .\DotWindow.cmd --self-test
 ```
 
-1. Deploy [site/](../site/) as your own **owner-only** ChatGPT Site with MCP enabled, D1 bound as `DB` and all five migrations applied. Use your own Site ID in `.openai/hosting.json`. Run `node scripts/build.mjs` inside the private Site checkout.
+1. Deploy [site/](../site/) as your own **owner-only** ChatGPT Site with MCP enabled, D1 bound as `DB` and all six migrations applied in order (0000 through 0005). Use your own Site ID in `.openai/hosting.json`. Run `node scripts/build.mjs` inside the private Site checkout.
 2. Run `.\DotWindow.cmd --setup`. Enter your Site origin and the service credential for that specific Site. Configure `WINDOW_HASH` from the output and `WINDOW_WRAP` as a separate Base64-encoded 32-byte random key in Site secrets. Redeploy as needed. Keep credentials out of chat and source control.
-3. Follow the [pairing guide](SETUP.md). The first verified `bridge.window.ready` subscription establishes ownership. Cancel it, then subscribe two distinct Dot conversations to `bridge.chat.a` and `bridge.chat.b`. A must handle `WB_CHILD_V1` using native assistant tools. Each lane must pass two exact echo checks.
+3. When upgrading from 1.2.1, back up the Site database and apply `0005_pool.sql` once. A Site already on 1.3.x needs only the updated Worker. Keep its identity, access settings, database and secrets. The default channel term is 24 hours when the platform omits a duration. Follow the [pairing guide](SETUP.md). The first verified `bridge.window.ready` subscription establishes ownership. Cancel it, then subscribe one distinct Dot conversation per enabled lane (`bridge.chat.a` through `bridge.chat.z`). One verified lane is sufficient. Each must handle `WB_CHILD_V1` using native assistant tools. Each lane must pass two exact echo checks.
 4. Launch `DotWindow.cmd`. Press `Ctrl+N` to open a project window, `Ctrl+B` to toggle the sidebar, `Shift+Enter` for a line break and `Enter` to review and confirm a send.
 
-Attach up to three images by pasting, dropping files or using the image button. When a child accepts only text, A describes the images for it after confirmation. A sees child conversations and processes one request at a time across them. B can handle its own request separately. Model availability, assistant references and subscription renewal depend on the platform. The client checks reported configuration and references but cannot independently attest to a remote assistant’s identity. Keep your Site private and avoid sending secrets.
+Attach up to three images by pasting, dropping files or using the image button. When a child accepts only text, the selected conversation describes the images for it after confirmation. Each lane processes one request at a time. Model availability, assistant references and subscription renewal depend on the platform. The client checks reported configuration and references but cannot independently attest to a remote assistant’s identity. Keep your Site private and avoid sending secrets.
 
 DotWindow is an independent project unaffiliated with OpenAI.
 

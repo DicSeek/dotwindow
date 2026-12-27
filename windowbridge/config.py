@@ -13,8 +13,51 @@ from pathlib import Path
 from .protect import ProtectionError, protect, unprotect
 
 
+MSIX_PACKAGE_FAMILY = "OpenAI.Codex_2p2nqsd0c76g0"
+
+
+def profile_info():
+    """Describe physical DotWindow data directories and MSIX split-database state."""
+    local = Path(os.environ["LOCALAPPDATA"])
+    direct = local / "DotWindow"
+    # Windows redirects LocalAppData writes by packaged Codex processes.
+    # Use the physical path in both launch contexts so the single-instance
+    # server, locks, history and protected settings share one identity.
+    cached = local / "Packages" / MSIX_PACKAGE_FAMILY / "LocalCache" / "Local" / "DotWindow"
+    stored = cached / "site.dpapi"
+    use_cached = False
+    if stored.is_file():
+        native = direct / "site.dpapi"
+        try:
+            if not native.is_file() or native.samefile(stored):
+                use_cached = True
+        except OSError:
+            pass
+    selected = cached if use_cached else direct
+    direct_db = direct / "chats.sqlite3"
+    cached_db = cached / "chats.sqlite3"
+    direct_has_db = direct_db.is_file()
+    cached_has_db = cached_db.is_file()
+    split_detected = False
+    if direct_has_db and cached_has_db:
+        try:
+            split_detected = not direct_db.samefile(cached_db)
+        except OSError:
+            split_detected = True
+    return {
+        "path": str(selected),
+        "source": "msix_cache" if use_cached else "direct",
+        "direct_path": str(direct),
+        "cached_path": str(cached),
+        "msix_family": MSIX_PACKAGE_FAMILY,
+        "direct_has_db": direct_has_db,
+        "cached_has_db": cached_has_db,
+        "split_detected": split_detected,
+    }
+
+
 def profile():
-    return Path(os.environ["LOCALAPPDATA"]) / "DotWindow"
+    return Path(profile_info()["path"])
 
 
 def settings():

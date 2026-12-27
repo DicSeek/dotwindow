@@ -74,6 +74,44 @@ class DotTests(unittest.TestCase):
         )
         self.owner.states[lane]["seen"] = True
 
+    def test_dynamic_pool(self):
+        w = self.create()
+        self.owner.set_pool("BCZ")
+        self.assertEqual(w.channel.findData("A"), -1)
+        self.assertEqual(w.channel.findData("Z"), 3)
+        b = self.owner.states["B"]
+        self.owner.apply_state("Z", dict(b, generation="z"))
+        self.owner.apply_state("C", dict(b, generation="c", passes=1))
+        self.owner.busy["B"] = "send"
+        self.send(w)
+        self.assertEqual(self.task.call_args.args[:2], ("Z", "send"))
+        with self.assertRaises(ValueError):
+            self.owner.set_pool("B")
+        self.owner.states["Z"]["expires"] = 0
+        self.assertEqual(w.pick_lane(), "Z")
+        self.assertEqual(self.owner.best_lane(), "B")
+        self.assertFalse(self.owner.available("C"))
+        self.assertFalse(self.owner.available("Z"))
+
+    def test_batch_creates_local_windows_only(self):
+        with patch.object(
+            QFileDialog, "getExistingDirectory", return_value=self.folder
+        ):
+            self.hub.create(3)
+        for w in self.hub.windows.values():
+            self.addCleanup(w.close)
+            self.assertEqual(w.data["mode"], "read-only")
+        self.assertEqual(len({w.data["alias"] for w in self.hub.windows.values()}), 3)
+        self.task.assert_not_called()
+
+    def test_cancel_before_binding(self):
+        w = self.create()
+        w.editor.setPlainText("test")
+        with patch.object(w, "approve", return_value=False):
+            w.send()
+        self.assertNotIn("generation", w.data)
+        self.assertEqual(w.channel.currentData(), "")
+
     def test_queue_and_resume(self):
         a, b = self.create(), self.create()
         first = self.send(a)
@@ -84,6 +122,7 @@ class DotTests(unittest.TestCase):
         self.assertNotIn(self.folder, first["message"])
         self.assertEqual(self.task.call_args.args[:2], ("A", "send"))
         self.owner.busy["A"] = "send"
+        b.channel.setCurrentIndex(b.channel.findData("A"))
         self.send(b)
         self.assertEqual(self.hub.queue, [b.current])
         self.owner.busy.clear()
@@ -103,6 +142,7 @@ class DotTests(unittest.TestCase):
     def test_cancel_and_offline(self):
         w = self.create()
         self.owner.busy["A"] = "send"
+        w.channel.setCurrentIndex(w.channel.findData("A"))
         self.send(w)
         w.cancel()
         self.assertEqual(self.hub.queue, [])
@@ -135,6 +175,18 @@ class DotTests(unittest.TestCase):
         self.assertTrue(w.proc)
 
     def test_parallel(self):
+        self.owner.set_pool("AB")
+        for lane in "AB":
+            self.owner.apply_state(
+                lane,
+                {
+                    "stage": "idle",
+                    "sessionBound": True,
+                    "generation": "g",
+                    "passes": 2,
+                    "expires": time.time() * 1000 + 60000,
+                },
+            )
         a, b = self.create(), self.create()
         self.authorize(a)
         self.owner.busy["A"] = "send"
@@ -230,6 +282,99 @@ class DotTests(unittest.TestCase):
             w.mode.setCurrentIndex(0)
         self.assertIsNone(w.session)
         self.assertEqual(w.mode.currentData(), "read-only")
+
+    def test_persistent_models(self):
+        from windowbridge.children import MODELS
+
+        w = self.create()
+        w.persistent.click()
+        for model in MODELS:
+            w.model.setCurrentText(model)
+            self.assertTrue(w.model.isEnabled())
+            self.assertTrue(w.level.isEnabled())
+            self.assertEqual(w.level.findData("persistent"), -1)
+            w.level.setCurrentIndex(w.level.findData("high"))
+            w.persistent.click()
+            w.persistent.click()
+            self.assertEqual(
+                (w.model.currentText(), w.level.currentData()), (model, "high")
+            )
+
+    def test_persistent(self):
+        w = self.create()
+        w.model.setCurrentText("gpt-5.5")
+        w.level.setCurrentIndex(w.level.findData("high"))
+        w.persistent.click()
+        req = self.send(w)
+        self.assertEqual((req["model"], req["reasoning_effort"]), ("gpt-5.5", "high"))
+        self.assertFalse(w.persistent.isEnabled())
+        with patch.object(w, "approve", side_effect=AssertionError):
+            for result, flag in [("分析", "MORE"), ("结果", "DONE"), ("复核", "DONE")]:
+                self.answer(w, "h1", result + "\n" + w.run.marker + flag)
+                if w.run:
+                    self.hub.pump()
+                    req = json.loads(w.job[1].splitlines()[-1])
+                    self.assertEqual(
+                        (
+                            req["op"],
+                            req["handle"],
+                            req["model"],
+                            req["reasoning_effort"],
+                        ),
+                        ("resume", "h1", "gpt-5.5", "high"),
+                    )
+        self.assertFalse(w.proc)
+        self.assertIn("复核完成", w.status.text())
+        key = w.current
+        w.close()
+        self.hub.open(key)
+        w = self.hub.windows[key]
+        self.addCleanup(w.close)
+        self.assertTrue(w.persistent.isChecked())
+        self.assertTrue(w.persistent.isEnabled())
+        w.persistent.click()
+        self.assertNotIn("Persistent", self.send(w)["message"])
+
+    def test_persistent_stop(self):
+        w = self.create()
+        w.persistent.click()
+        self.send(w)
+        marker = w.run.marker
+        w.cancel()
+        self.answer(w, "h1", "progress\n" + marker + "MORE")
+        self.assertFalse(w.proc)
+        self.assertEqual(
+            [c.args[1] for c in self.task.call_args_list if c.args[1] == "send"],
+            ["send"],
+        )
+
+    def test_persistent_limits(self):
+        from windowbridge.persistent import PersistentRun
+
+        run = PersistentRun()
+        run.prompt("first", False)
+        self.assertTrue(run.advance("progress\nDOT_first_MORE")[0])
+        run.prompt("second", False)
+        self.assertIsNone(run.advance("progress\nDOT_second_MORE")[0])
+        self.assertIsNone(run.advance("changed\nDOT_first_MORE")[0])
+        run.round = run.limit
+        self.assertIsNone(run.advance("changed\nDOT_second_MORE")[0])
+
+    def test_persistent_project(self):
+        w = self.create()
+        w.persistent.click()
+        self.authorize(w)
+        self.answer(
+            w,
+            "h1",
+            json.dumps({"op": "read", "path": "test.txt", "step": w.session.step}),
+        )
+        self.hub.pump()
+        self.assertEqual(w.run.round, 2)
+        self.assertEqual(w.session.remaining, 23)
+        self.answer(w, "h1", "需决定\n" + w.run.marker + "BLOCKED")
+        self.assertFalse(w.proc)
+        self.assertIn("等待用户", w.status.text())
 
     def test_per_agent_model(self):
         w, other = self.create(), self.create()

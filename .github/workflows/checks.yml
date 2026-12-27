@@ -24,3 +24,5 @@ jobs:
       - run: .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
       - run: node tests/site.mjs
       - run: .\.venv\Scripts\python.exe -B scripts/release.py --check
+      - if: hashFiles('scripts/build_codex_parity.py') != ''
+        run: .\.venv\Scripts\python.exe -B scripts/build_codex_parity.py

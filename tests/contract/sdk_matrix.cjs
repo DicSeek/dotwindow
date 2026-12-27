@@ -1,0 +1,28 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const pkg = process.argv[2];
+assert.equal(JSON.parse(fs.readFileSync(path.join(pkg,"package.json"),"utf8")).version,"7.80.0");
+const Client = require(pkg).default;
+const baseURL = process.env.M0_MODEL_URL;
+assert.match(baseURL,/^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+const c = new Client({baseURL, apiKey:process.env.M0_TOKEN, maxRetries:0, timeout:4000});
+const answer = "M0 \u7a97\u6865 \u{1F642}\nsecond line";
+const rr = {model:"dot-window",input:"wire fixture",store:false};
+const cc = {model:"dot-window",messages:[{role:"user",content:"wire fixture"}],store:false};
+(async()=>{
+  assert((await c.models.list()).data.some(x=>x.id==="dot-window"));
+  assert.equal((await c.models.retrieve("dot-window")).id,"dot-window");
+  const r = await c.responses.create(rr);
+  assert.equal(r.output_text,answer); assert(r._request_id);
+  const helper = c.responses.stream(rr); let seq=0;
+  for await (const ev of helper) assert.equal(ev.sequence_number,seq++);
+  assert.equal(seq,8); assert.equal((await helper.finalResponse()).output_text,answer);
+  const chat = await c.chat.completions.create(cc);
+  assert.equal(chat.choices[0].message.content,answer); assert(chat._request_id && chat._request_id!==r._request_id);
+  const chunks = [];
+  for await (const chunk of await c.chat.completions.create({...cc,stream:true})) chunks.push(chunk);
+  assert.equal(chunks.length,3); assert.equal(chunks.at(-1).choices[0].finish_reason,"stop");
+  assert.equal(chunks.map(c=>c.choices[0].delta.content??"").join(""),answer);
+})().catch(e=>{console.error(e.name, String(e.message).replaceAll(process.env.M0_TOKEN,"[redacted]"));process.exitCode=1;});
