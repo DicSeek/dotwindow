@@ -67,8 +67,9 @@ def _emit_agent_meta(pending, msg):
 
     lp = getattr(pending, "log_agent_meta_path", None)
     with _AGENT_META_LOCK:
-        _sys.stderr.write(msg)
-        _sys.stderr.flush()
+        if _sys.stderr is not None:  # pythonw.exe has no console by default.
+            _sys.stderr.write(msg)
+            _sys.stderr.flush()
         if lp is not None:
             try:
                 if lp.exists() and lp.stat().st_size >= AGENT_META_MAX_BYTES:
@@ -642,6 +643,9 @@ def start_native(
             raise
 
     class GenerationPreparer(HttpMessages):
+        def require_listener(self):
+            """Cold-start recovery has no client connection. Handler checks live requests."""
+
         def _prepare_generation(self, wire, body, *, headers=None, owner_scope=None, allow_ws_streaming=False,
                                 restoring=None):
             eff_scope = owner_scope if owner_scope is not None else scope
@@ -1095,6 +1099,7 @@ def start_native(
                     self._streaming_header = "buffered"
                 call.native_request_at = self._request_at
                 call.native_received_at = self._received_at
+                self.require_listener()
                 if restoring:
                     if self._codex_agent:
                         turn = lineage.get(eff_scope, restoring.id)
@@ -1141,6 +1146,18 @@ def start_native(
     class Handler(GenerationPreparer, BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def require_listener(self):
+            # A keep-alive or WebSocket from an earlier listener stays retired
+            # even after a new listener binds the same address.
+            if self.server is not server._listener:
+                self._no_retry = True
+                raise Invalid("API listener stopped. Reconnect after enabling the API.", "api_disabled", 503)
+
+        def read_body(self, limit, raw=False):
+            body = super().read_body(limit, raw=raw)
+            self.require_listener()
+            return body
+
         def require(self):
             hosts = self.headers.get_all("Host") or []
             port_str = str(self.server.server_port)
@@ -1173,6 +1190,7 @@ def start_native(
                 self.client_id = ids[0]
             if not self.path.startswith("/v1/") or self.path.startswith("//") or len(self.path)>4096:
                 raise Invalid("Unknown endpoint.","not_found",404)
+            self.require_listener()
 
         def journal_stream(self,rid,after):
             # Validate the capability, resource ownership and cursor before HTTP 200.
@@ -1394,6 +1412,7 @@ def start_native(
 
             def on_create(payload, send_event):
                 nonlocal active_call
+                self.require_listener()
                 if not isinstance(payload, dict):
                     raise Invalid("Expected a JSON object.", "invalid_body")
                 self._reset_request_state()
@@ -1461,6 +1480,7 @@ def start_native(
                         active_call = None
 
             def on_cancel(response_id):
+                self.require_listener()
                 with active_lock:
                     call = active_call
                 result = pending.cancel_foreground(scope, call, response_id)
@@ -1563,8 +1583,10 @@ def start_native(
 
         do_POST=do_GET=do_DELETE=handle_route
 
-    class Server(ThreadingHTTPServer):
+    class Listener(ThreadingHTTPServer):
         daemon_threads=True
+        # Windows SO_REUSEADDR could bind over a different live listener.
+        allow_reuse_address = os.name != "nt"
         # Bound accepted socket threads separately from authenticated decode and work queues.
         # On saturation discard the fresh socket without reading credentials or holding a thread.
         request_queue_size=32
@@ -1586,16 +1608,66 @@ def start_native(
             finally:
                 self.connections.release()
 
+    class Server:
+        """Own one runtime across any number of loopback listener lifetimes."""
+
+        RequestHandlerClass = Handler
+
+        def __init__(self):
+            self.server_address = ("127.0.0.1", port)
+            self._listener = None
+            self._lock = threading.RLock()
+
+        @property
+        def server_port(self):
+            return self.server_address[1]
+
+        @property
+        def enabled(self):
+            return self._listener is not None
+
+        def set_enabled(self, enabled):
+            if type(enabled) is not bool:
+                raise ValueError("enabled must be a boolean.")
+            with self._lock:
+                if enabled == self.enabled:
+                    return
+                if not enabled:
+                    listener, self._listener = self._listener, None
+                    listener.shutdown()
+                    listener.server_close()
+                    return
+                if shutdown_event.is_set():
+                    raise OSError("API service already closed.")
+                listener = Listener(self.server_address, self.RequestHandlerClass)
+                self.server_address = listener.server_address
+                self._listener = listener
+                try:
+                    threading.Thread(
+                        target=listener.serve_forever, kwargs={"poll_interval": 0.025},
+                        daemon=True, name="DotWindow-native-HTTP",
+                    ).start()
+                except BaseException:
+                    self._listener = None
+                    listener.server_close()
+                    raise
+
+        def shutdown(self):
+            self.set_enabled(False)
+
         def server_close(self):
-            shutdown_event.set()
-            try:
-                super().server_close()
-            finally:
+            with self._lock:
+                if shutdown_event.is_set():
+                    return
+                shutdown_event.set()
+                self.shutdown()
                 if ext is not None:
                     ext.close(wait=True)
                 streams.close()
                 pending.close()
                 resources.close()
+
+    server = Server()
     try:
         for rid in pending.load_waiting(scope):
             try:
@@ -1614,10 +1686,8 @@ def start_native(
                                             restoring=saved)
             except (Invalid, ResourceError, ScheduleError, FileError, PdfError, ValueError):
                 pending.reject_waiting(rid)
-        server=Server(("127.0.0.1",port),Handler)
+        server.set_enabled(True)
     except BaseException:
-        pending.close()
-        resources.close()
+        server.server_close()
         raise
-    threading.Thread(target=server.serve_forever,daemon=True,name="DotWindow-native-HTTP").start()
     return server,pending

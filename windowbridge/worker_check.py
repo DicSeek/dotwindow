@@ -22,13 +22,17 @@ def check_worker():
         # Never echo a URL, private response body, or underlying transport error.
         return False, "暂时无法检查站点。请核对网络和本机配对配置。"
     expected = {
-        "workerVersion": __version__, "apiTextVersion": 1, "replyPartsVersion": 1,
+        "apiTextVersion": 1, "replyPartsVersion": 1,
         "replyBatchVersion": 1, "maxBatchParts": 8, "maxBatchBytes": 32768, "cancelVersion": 1,
     }
     if isinstance(result, dict) and all(
         type(result.get(k)) is type(v) and result[k] == v for k, v in expected.items()
     ):
-        return True, f"站点版本 {__version__} 匹配，支持批量读取回复。"
+        worker_version = result.get("workerVersion")
+        if worker_version == __version__:
+            return True, f"站点版本 {__version__} 匹配，支持批量读取回复。"
+        if worker_version == "1.3.2":
+            return True, "站点版本 1.3.2 兼容，支持批量读取回复。"
     return False, "站点已响应，未确认当前版本的批量读取能力。请核对原站点的发布版本。"
 
 

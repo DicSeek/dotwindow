@@ -125,19 +125,12 @@ def http_client(port, key):
 
 def desktop_session(parser):
     """Use the existing session only. Never initialize or replace a pairing."""
+    from windowbridge.api.desktop import read_desktop_session
     from windowbridge.config import profile
-    from windowbridge.protect import ProtectionError, unprotect
 
     try:
-        with (profile() / "native-local-session.dpapi").open("rb") as stream:
-            raw = stream.read(4097)
-        if len(raw) > 4096:
-            raise ValueError
-        token = unprotect(raw).decode("ascii")
-        if not token or not token.isprintable() or " " in token:
-            raise ValueError
-        return token
-    except (OSError, ProtectionError, ValueError):
+        return read_desktop_session(profile())
+    except (OSError, ValueError):
         parser.error(
             "Cannot read the local desktop session (native-local-session.dpapi). "
             "Use the paired Windows account or restore its backup. Run --diagnose to check the data directory."
@@ -192,9 +185,9 @@ def run(argv=None):
     if args.desktop:
         # Explicit local startup mode. No request header can enable client tools.
         from windowbridge import workspace
+        from windowbridge.api.desktop import desktop_environment
         from windowbridge.api.policy import desktop_lanes
         from windowbridge.config import profile, profile_info
-        from windowbridge.project_cli import TOOLS
         for k in list(os.environ):
             if k.startswith(("DOTWINDOW_", "OPENAI_")):
                 del os.environ[k]
@@ -206,46 +199,19 @@ def run(argv=None):
                 file=sys.stderr,
             )
         try:
-            lane_list = ",".join(desktop_lanes(profile(), args.lanes))
+            lanes = desktop_lanes(profile(), args.lanes)
         except (ValueError, OSError, sqlite3.Error) as exc:
             p.error(f"Cannot load desktop API lanes: {exc}")
         local_token = desktop_session(p)
-        extra_tools = (
-            ",exec,wait,request_user_input_async,"
-            "list_agent_models,send_message_to_user_async,clock__sleep,"
-            "collaboration__list_agents,collaboration__wait_agent,"
-            "collaboration__interrupt_agent,collaboration__spawn_agent,"
-            "collaboration__send_message,collaboration__followup_task,"
-            "web_search,mcp__cua_repl__js,mcp__cua_repl__js_reset,"
-            "functions.list_agent_models,functions.send_message_to_user_async,"
-            "clock.sleep,collaboration.list_agents,collaboration.wait_agent,"
-            "collaboration.interrupt_agent,collaboration.spawn_agent,"
-            "collaboration.send_message,collaboration.followup_task"
-        )
-        parallel_safe = (
-            "list_agent_models,functions.list_agent_models,"
-            "collaboration__list_agents,collaboration.list_agents,"
-            "web_search"
-        )
         os.environ.update(
-            DOTWINDOW_API_LANES=lane_list,
-            DOTWINDOW_API_TIMEOUT="300",
-            DOTWINDOW_API_QUEUE_TIMEOUT="900",
-            DOTWINDOW_API_CODEX_AGENT="1",
-            DOTWINDOW_API_CODEX_AGENT_TOOLS=TOOLS + extra_tools,
-            DOTWINDOW_API_CODEX_AGENT_PARALLEL=parallel_safe,
-            DOTWINDOW_API_OFFICIAL="0",
-            DOTWINDOW_API_LOG_META="1",
+            desktop_environment(
+                lanes,
+                full_parity=args.full_parity,
+                progressive_parts=args.progressive_parts,
+                pdf_wheel=args.pdf_wheel,
+                local_title_bypass=args.local_title_bypass,
+            )
         )
-        if args.full_parity:
-            os.environ["DOTWINDOW_API_FULL_PARITY"] = "1"
-            os.environ["DOTWINDOW_API_FILES"] = "1"
-            if args.pdf_wheel:
-                os.environ["DOTWINDOW_API_PDF_WHEEL"] = args.pdf_wheel
-        if args.progressive_parts:
-            os.environ["DOTWINDOW_API_PROGRESSIVE_PARTS"] = "1"
-        if args.local_title_bypass:
-            os.environ["DOTWINDOW_API_LOCAL_TITLE_BYPASS"] = "1"
         sys.argv[1:] = ["--api", "--api-auto-approve"]
         return workspace.main(desktop_token=local_token)
     if args.project:

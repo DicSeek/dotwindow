@@ -46,8 +46,10 @@ class ConfigurationTests(unittest.TestCase):
         with patch("windowbridge.worker_check.request", return_value=success) as call:
             self.assertTrue(check_worker()[0])
             call.assert_called_once_with("A", "capabilities")
+            call.return_value = dict(success, workerVersion="1.3.2")
+            self.assertEqual(check_worker(), (True, "站点版本 1.3.2 兼容，支持批量读取回复。"))
             for reply in ({"error": "binding_changed"}, dict(success, replyBatchVersion=True),
-                          {"workerVersion": "private canary"}, None):
+                          dict(success, workerVersion="private canary"), None):
                 call.return_value = reply
                 matched, message = check_worker()
                 self.assertFalse(matched)

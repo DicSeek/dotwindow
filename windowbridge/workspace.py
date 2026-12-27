@@ -58,6 +58,10 @@ STYLE = """
 QWidget {color:#20262e;font-family:'Microsoft YaHei UI';font-size:14px;}
 QMainWindow, #main, QScrollArea, #paper {background:white;border:0}
 #side, QListWidget {background:#f5f7fa;border:none}
+#apiNav:checked {background:#e5efff;color:#1858bb;font-weight:600}
+#apiBadge {color:#68778b;font-size:12px}
+#apiBadge[state="on"] {color:#087a55}
+#apiBadge[state="paused"] {color:#9b620e}
 #brand {font-size:19px;font-weight:700}
 #title {font-size:16px;font-weight:600}
 #hint {font-size:12px;color:#727b88}
@@ -91,6 +95,9 @@ STYLE += CHAT_STYLE
 PATHS = {
     "photo": "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M3 17l6-6 5 5 3-3 4 4M17 8a1.5 1.5 0 1 0-3 0 1.5 1.5 0 1 0 3 0",
     "panel": "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16",
+    "api": "M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16",
+    "queue": "M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1",
+    "pulse": "M2 12h5l3-8 4 16 3-8h5",
     "new": "M13 4H6Q3 4 3 7v11q0 3 3 3h11q3 0 3-3v-7M17 4l3 3M9 15l1-4 9-9 3 3-9 9z",
     "chat": "M21 11a9 8 0 1 0-15 6l-1 4 5-2a9 8 0 0 0 11-8z",
     "child": "M12 2q1 9 10 10-9 1-10 10-1-9-10-10Q11 11 12 2z",
@@ -238,6 +245,7 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.lanes = "".join(l for l in LANES if row and l in row[0]) or "A"
         self.api_lanes = ()
         self.native_timer = None
+        self.api_tray = None
         self.agent_widgets = (Editor, box, btn, label)
         self.agents = Agents(self)
         self.states = {}
@@ -292,6 +300,16 @@ class Window(ChannelPool, Attachments, QMainWindow):
         col.addWidget(
             btn("panel", "管理通道和复制订阅规则", self.manage_pool, "  通道池")
         )
+        self.api_manage_button = btn("api", "打开 API 管理", self.show_api_panel, "  API 管理")
+        self.api_manage_button.setObjectName("apiNav")
+        self.api_manage_button.setCheckable(True)
+        badge_row = box(self.api_manage_button, h=True)
+        badge_row.setContentsMargins(0, 0, 10, 0)
+        badge_row.addStretch()
+        self.api_badge = label("已关闭", "apiBadge")
+        self.api_badge.setAttribute(Qt.WA_TransparentForMouseEvents)
+        badge_row.addWidget(self.api_badge)
+        col.addWidget(self.api_manage_button)
         self.search = QLineEdit()
         self.search.setAccessibleName("搜索项目或聊天标题")
         self.search.setPlaceholderText("搜索会话  ·  Ctrl+K")
@@ -456,6 +474,8 @@ class Window(ChannelPool, Attachments, QMainWindow):
         return True
 
     def name(self, key):
+        if key == "api":
+            return "API 管理"
         if key == "home":
             return "Agent 工作台"
         if key in self.lanes:
@@ -587,12 +607,22 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.recent = None
         self.sidebar()
         self.home_button.setVisible(key != "home")
-        self.foot.setVisible(key != "home")
-        self.setAcceptDrops(key != "home")
-        self.status.setVisible(key != "home")
+        conversation = key not in ("home", "api")
+        self.foot.setVisible(conversation)
+        self.setAcceptDrops(conversation)
+        self.status.setVisible(conversation)
+        self.api_manage_button.setChecked(key == "api")
         self.title.show_title(self.name(key))
         self.model.setVisible(key == "new")
         self.level.setVisible(key == "new")
+        if key == "api":
+            from .api.management import ApiManagementPage
+
+            if not isinstance(self.scroll.widget(), ApiManagementPage):
+                self.scroll.setWidget(ApiManagementPage(self))
+                self.latest.reset()
+            self.update_controls()
+            return
         gen = self.states.get(self.lane(), {}).get("generation")
         if gen and key not in ("new", "home"):
             current = self.scroll.widget()
@@ -815,7 +845,8 @@ class Window(ChannelPool, Attachments, QMainWindow):
             if self.local_only
             else f"  通道池   {count}/{len(self.lanes)} 已验证"
         )
-        if self.current == "home":
+        self.update_api_badge()
+        if self.current in ("home", "api"):
             self.go.setEnabled(False)
             return
         if self.local_only:
@@ -1026,6 +1057,8 @@ class Window(ChannelPool, Attachments, QMainWindow):
 
     def pump_api(self):
         api = self.native_api
+        if api is None or getattr(api.pending, "closed", False):
+            return
         api.pump()
         if self.native_timer is None or not getattr(api.pending, "desktop_priority", False):
             return
@@ -1217,7 +1250,7 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 self.drafts.pop(key, None)
                 self.images.pop(key, None)
                 self.unread.discard(key)
-            if redraw and self.current not in ("new", "home"):
+            if redraw and self.current not in ("new", "home", "api"):
                 self.editor.clear()
                 self.current = lane
         if gen and lane == "A":
@@ -1456,18 +1489,87 @@ class Window(ChannelPool, Attachments, QMainWindow):
             self.queue_panel = QueueDialog(self)
         self.queue_panel.present()
 
+    def show_api_panel(self):
+        self.select("api")
+
+    def update_api_badge(self):
+        api = self.native_api
+        if not api or not getattr(api, "enabled", True):
+            state, title = "off", "已关闭"
+        elif getattr(api, "paused", False):
+            state, title = "paused", "已暂停"
+        else:
+            state, title = "on", "已开启"
+        if self.api_badge.text() != title:
+            self.api_badge.setText(title)
+            self.api_badge.setProperty("state", state)
+            self.api_badge.style().polish(self.api_badge)
+
+    def refresh_api_surfaces(self):
+        self.update_api_badge()
+        if self.current == "api":
+            self.scroll.widget().refresh()
+        if hasattr(self, "queue_panel") and self.queue_panel.isVisible():
+            self.queue_panel.refresh()
+        if self.api_tray is not None:
+            self.api_tray.refresh()
+
+    def toggle_api_pause(self):
+        if self.native_api and self.native_api.enabled:
+            self.native_api.paused = not self.native_api.paused
+            self.refresh_api_surfaces()
+
+    def set_api_enabled(self, enabled):
+        if self.native_api:
+            self.native_api.set_enabled(enabled)
+        elif enabled:
+            from .api.desktop import desktop_environment, read_desktop_session
+            from .api.policy import saved_desktop_lanes
+
+            if self.local_only:
+                raise ValueError("请先运行 Setup.cmd 完成私人站点配置。")
+            if hasattr(self, "api_turn"):
+                raise ValueError("旧版 Responses 服务正在使用端口，请先退出旧版模式。")
+            try:
+                lanes = saved_desktop_lanes(self.h.db)
+            except ValueError:
+                raise ValueError("默认通道配置无效，请点击「设置默认通道」重新选择。") from None
+            token = read_desktop_session(profile())
+            # Starting from chat uses the paired desktop profile with manual review.
+            start_native_api(self, desktop_environment(lanes), desktop_token=token)
+        if self.native_api and not getattr(self, "project_cli", None):
+            title = self.windowTitle().removesuffix("  ·  API 已关闭")
+            self.setWindowTitle(title if enabled else title + "  ·  API 已关闭")
+        self.refresh_api_surfaces()
+
+    def close_native_api(self):
+        if self.native_timer is None:
+            return
+        self.native_timer.stop()
+        self.native_timer = None
+        self.native_api.pending.wake = None
+        if self.api_tray is not None:
+            self.api_tray.close()
+        self.native_api.server.shutdown()
+        self.native_api.server.server_close()
+
     def menu(self):
         lane = self.lane()
         state = self.states.get(lane, {})
         menu = QMenu(self)
+        if not self.api_manage_button.isHidden():
+            menu.addAction("API 管理…").triggered.connect(self.show_api_panel)
         if self.native_api:
             if getattr(self, "project_cli", None):
                 menu.addAction("新建 Codex 会话").triggered.connect(lambda: self.project_cli.open(False))
                 menu.addAction("继续 Codex 会话").triggered.connect(lambda: self.project_cli.open(True))
                 menu.addSeparator()
             menu.addAction("API 任务队列…").triggered.connect(self.show_queue_panel)
-            toggle = menu.addAction("恢复 API 接单" if self.native_api.paused else "暂停 API 接单（继续处理已接收的任务）")
-            toggle.triggered.connect(lambda: setattr(self.native_api, "paused", not self.native_api.paused))
+            toggle = menu.addAction(
+                "恢复 API 接单" if self.native_api.paused else "暂停 API 接单（继续处理已接收的任务）"
+            )
+            toggle.setEnabled(self.native_api.enabled)
+            toggle.triggered.connect(self.toggle_api_pause)
             from .api.queue_dialog import show_diagnostic
 
             diagnose = menu.addAction("API 诊断与耗时统计")
@@ -1609,6 +1711,37 @@ class Window(ChannelPool, Attachments, QMainWindow):
             event.accept()
 
 
+def start_native_api(win, env, *, auto_approve=False, desktop_token=None, project=None):
+    from .api.desktop import open_native
+
+    api = open_native(win, profile(), env, auto_approve=auto_approve,
+                      desktop_token=desktop_token, project=project)
+    win.native_api = api
+    win.native_timer = QTimer(win)
+    win.configure_api_lanes(api.policy.lanes)
+
+    def notify_api():
+        if not auto_approve and not win.isActiveWindow():
+            QApplication.alert(win, 15000)
+        win.pump_api()
+
+    win.native_wake.connect(notify_api, Qt.QueuedConnection)
+    api.pending.wake = win.native_wake.emit
+    win.native_timer.timeout.connect(win.pump_api)
+    win.native_timer.start(40 if desktop_token else 100)
+    if desktop_token:
+        from .tray import DotWindowTray
+
+        win.timer.setInterval(50)
+        if auto_approve:
+            win.setWindowTitle(desktop_title(api.policy.lanes))
+        win.api_tray = DotWindowTray(win)
+    else:
+        mode = "AUTO" if auto_approve else "MANUAL"
+        win.setWindowTitle(f"[API {mode} {','.join(api.policy.lanes)}] " + win.windowTitle())
+    win.update_api_badge()
+
+
 def desktop_title(lanes):
     return f"Codex Desktop · dot · Lane {','.join(lanes)} Queue · 127.0.0.1:8765 · Auto"
 
@@ -1653,7 +1786,11 @@ def main(project=None, *, desktop_token=None):
                 if desktop_token and desktop_already_open(launcher):
                     return
                 if "--api" in sys.argv[1:]:
-                    QMessageBox.information(None, "窗桥正在运行", "已切换到现有窗桥。请等当前任务结束后正常退出窗桥，再打开“窗桥 - Codex 桌面端”。无需退出 Codex。" if desktop_token else "已打开现有窗桥，本次 API 启动选项未生效。请等任务结束后正常退出窗桥，再重新启动。")
+                    QMessageBox.information(
+                        None, "窗桥正在运行",
+                        "已切换到现有窗桥，本次启动选项未生效。可在侧栏「API 管理」查看或开启服务。"
+                        "如需应用新的启动选项，请等任务结束后退出窗桥，再重新启动。",
+                    )
                 return
         except OSError as exc:
             QMessageBox.warning(None, "窗桥启动失败", str(exc))
@@ -1697,105 +1834,17 @@ def main(project=None, *, desktop_token=None):
             if api_args == ["--api"]:
                 import os
 
-                from .api.capacity import parse_dot_message_budget
-                from .api.policy import Policy
-                from .api.scheduler import ScheduleError
-                from .api.workspace_controller import NativeController
-                from .responses_api import start
                 try:
-                    policy = Policy.from_env(os.environ, auto_approve)
-                    dot_message_max = parse_dot_message_budget(os.environ)
-                    def db_flag(flag, filename):
-                        value = os.environ.get(flag, "0")
-                        if value not in ("0", "1"):
-                            raise ValueError(f"{flag} must be 0 or 1.")
-                        return profile() / filename if value == "1" else None
-                    parts = os.environ.get("DOTWINDOW_API_REPLY_PARTS","0")
-                    if parts not in ("0","1"):
-                        raise ValueError("DOTWINDOW_API_REPLY_PARTS must be 0 or 1.")
-                    from .api.codex_text import enabled_flag
-                    from .api.http import parity_options_from_env
-                    from .api.official_gateway import OfficialAccess
-                    from .api.profiles import Profile
-                    parity_opts = parity_options_from_env(os.environ)
-                    native_token = project.token if project else desktop_token or os.environ.get("DOTWINDOW_API_TOKEN", "")
-                    native_timeout = int(os.environ.get("DOTWINDOW_API_TIMEOUT", "90"))
-                    raw_queue_timeout = os.environ.get("DOTWINDOW_API_QUEUE_TIMEOUT", "").strip()
-                    queue_timeout = (
-                        int(raw_queue_timeout)
-                        if raw_queue_timeout
-                        else (max(native_timeout, 900) if desktop_token else None)
-                    )
-                    server, pending = start(8765, native_token, native=True, codex_text=enabled_flag(os.environ),
-                        official_access=OfficialAccess.from_env(os.environ,native_token),
-                        lanes=policy.lanes, allowed_functions=policy.functions,
-                        resource_path=(project.home / "journal.sqlite3" if project else
-                            profile() / "desktop-agent-journal.sqlite3" if desktop_token else
-                            db_flag("DOTWINDOW_API_STORE", "api-resources.sqlite3")),
-                        files_path=db_flag("DOTWINDOW_API_FILES", "api-files.sqlite3"),
-                        native_timeout=native_timeout,
-                        queue_timeout=queue_timeout,
-                        per_owner=24 if desktop_token else 8,
-                        codex_functions=os.environ.get("DOTWINDOW_API_CODEX_FUNCTIONS")=="1",
-                        profile=Profile.from_env(os.environ),
-                        pdf_wheel=os.environ.get("DOTWINDOW_API_PDF_WHEEL") or None,
-                        scheduler_path=profile() / "api-jobs.sqlite3",
-                        **parity_opts)
-                except ScheduleError as exc:
-                    reason = {
-                        "scheduler_in_use": "调度库正由另一个实例使用。请先核对任务，正常退出原实例后再启动。",
-                        "not_scheduler_database": "调度库格式与此版本不兼容。请保留原文件，使用匹配的版本或停机备份。",
-                    }.get(exc.code, "无法恢复调度记录。请保留原文件并核对原任务。")
-                    QMessageBox.warning(win, "窗桥 API 未启动", reason)
-                    return
+                    start_native_api(win, os.environ, auto_approve=auto_approve,
+                                     desktop_token=desktop_token, project=project)
                 except (OSError, ValueError, sqlite3.Error) as exc:
-                    QMessageBox.warning(win, "DotWindow API not started", str(exc))
+                    QMessageBox.warning(win, "窗桥 API 未启动", str(exc))
                     return
-                win.configure_api_lanes(policy.lanes)
-                win.native_api = NativeController(
-                    win,
-                    pending,
-                    policy.lanes,
-                    auto_approve,
-                    policy.functions,
-                    parts == "1" or parity_opts["progressive_parts"],
-                    dot_message_max=dot_message_max,
-                    progressive_parts=parity_opts["progressive_parts"],
-                )
-                win.setWindowTitle(f"[API {'AUTO' if auto_approve else 'MANUAL'} {','.join(policy.lanes)}] " + win.windowTitle())
-                timer = win.native_timer = QTimer(win)
-                def notify_api():
-                    if not auto_approve and not win.isActiveWindow():
-                        QApplication.alert(win, 15000)
-                    win.pump_api()
-                win.native_wake.connect(notify_api, Qt.QueuedConnection)
-                pending.wake = win.native_wake.emit
-                if os.environ.get("DOTWINDOW_API_LOG_META") == "1":
-                    pending.log_agent_meta = True
-                    pending.log_agent_meta_path = profile() / "agent-meta.log"
                 if desktop_token:
-                    pending.desktop_priority = True
-                    win.native_api.continuations.ttl = max(1800, int(queue_timeout or 0))
-                    win.timer.setInterval(50)
-                    win.setWindowTitle(desktop_title(policy.lanes))
                     win.showMinimized()
-                tray = None
-                if desktop_token:
-                    from .tray import DotWindowTray
-
-                    tray = DotWindowTray(win)
                 if project:
                     project.attach(win)
-                timer.timeout.connect(win.pump_api)
-                timer.start(40 if desktop_token else 100)
-                try:
-                    app.exec()
-                finally:
-                    timer.stop()
-                    if tray is not None:
-                        tray.close()
-                    server.shutdown()
-                    server.server_close()
+                app.exec()
             elif api_args in (["--responses-api"], ["--responses-api-compat"],
                                  ["--responses-api-codex"], ["--responses-api-codex-fixture"], ["--responses-api-sdk"], ["--responses-api-sdk-memory"],
                                  ["--responses-api-advanced"]):
@@ -1823,6 +1872,7 @@ def main(project=None, *, desktop_token=None):
                     QMessageBox.warning(win, "Responses API not started", str(exc))
                     return
                 win.api_turn = None
+                win.api_manage_button.hide()  # Legacy profiles own a separate server.
                 win.api_auto_approve = auto_approve
                 if auto_approve:
                     win.setWindowTitle(f"[API AUTO-APPROVE {lane}] " + win.windowTitle())
@@ -1837,7 +1887,10 @@ def main(project=None, *, desktop_token=None):
             else:
                 app.exec()
     finally:
-        history.db.close()
+        try:
+            win.close_native_api()
+        finally:
+            history.db.close()
 
 
 if __name__ == "__main__":

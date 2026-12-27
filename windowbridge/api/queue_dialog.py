@@ -71,6 +71,32 @@ def show_diagnostic(parent, api):
     read_only_dialog(parent, "API 诊断与耗时统计", text)
 
 
+def configure_desktop_lanes(parent, db):
+    try:
+        try:
+            current = saved_desktop_lanes(db)
+        except ValueError:
+            # Let the operator replace a malformed preference without starting a listener.
+            current = ()
+        value, ok = QInputDialog.getText(
+            parent,
+            "桌面 API 默认通道",
+            "请选择已验证且允许处理 API 请求的通道，用英文逗号分隔。\n"
+            "默认使用 A，启动参数 --lanes 优先。普通聊天设置保持不变。\n"
+            "若本次已启动过 API，请重启窗桥使更改生效。切换开关不会更换当前通道。",
+            text=",".join(current),
+        )
+        if not ok:
+            return
+        lanes = save_desktop_lanes(db, value)
+    except ValueError:
+        QMessageBox.warning(parent, "通道格式无效", "请输入不重复的 A–Z 单字母通道，例如 A 或 A,B。")
+    except sqlite3.Error:
+        QMessageBox.warning(parent, "保存失败", "请检查本地聊天数据库。")
+    else:
+        QMessageBox.information(parent, "已保存", "桌面 API 默认通道已设为 " + ", ".join(lanes) + "。")
+
+
 class QueueDialog(QDialog):
     def __init__(self, window):
         super().__init__(window)
@@ -87,6 +113,7 @@ class QueueDialog(QDialog):
             QHeaderView::section {background:#f1f5fb; color:#445975; border:0; padding:9px}
             QTableWidget::item {padding:5px; border:0; border-bottom:1px solid #eef2f7}
             QPushButton {padding:8px 12px}
+            #secondary:disabled {background:#eef2f7; color:#798499}
             #queueAction:enabled {color:#a4332a; background:#ffefec}
             #queueAction:hover {background:#ffe0db}
         """)
@@ -168,28 +195,11 @@ class QueueDialog(QDialog):
         show_diagnostic(self, self.api)
 
     def configure_lanes(self):
-        db = self.window.h.db
-        try:
-            current = saved_desktop_lanes(db)
-            value, ok = QInputDialog.getText(
-                self,
-                "桌面 API 默认通道",
-                "仅选择已验证且允许处理 API 请求的通道，用英文逗号分隔。\n"
-                "默认使用 A。下次启动生效，启动参数 --lanes 优先。普通聊天设置保持不变。",
-                text=",".join(current),
-            )
-            if not ok:
-                return
-            lanes = save_desktop_lanes(db, value)
-        except ValueError:
-            QMessageBox.warning(self, "通道格式无效", "请输入不重复的 A–Z 单字母通道，例如 A 或 A,B。")
-        except sqlite3.Error:
-            QMessageBox.warning(self, "保存失败", "请检查本地聊天数据库。")
-        else:
-            QMessageBox.information(self, "已保存", "下次桌面 API 启动将默认使用 " + ", ".join(lanes) + "。")
+        configure_desktop_lanes(self, self.window.h.db)
 
     def toggle_pause(self):
-        self.api.paused = not self.api.paused
+        if getattr(self.api, "enabled", True):
+            self.api.paused = not self.api.paused
         self.refresh()
 
     def selected(self):
@@ -236,12 +246,15 @@ class QueueDialog(QDialog):
     def refresh(self):
         snap = self.api.pending.queue_snapshot(details=True)
         recovery = len(snap["recovery_lanes"])
+        enabled = getattr(self.api, "enabled", True)
+        state = "API 已关闭" if not enabled else "已暂停接单" if self.api.paused else ""
         self.summary.setText(
             f"进行中 {snap['in_flight']}    排队 {snap['queued_total']}    待恢复 {recovery}"
             + (f"    待接回 {snap['parked_total']}" if snap.get("parked_total") else "")
-            + ("    ·    已暂停接单" if self.api.paused else "")
+            + (f"    ·    {state}" if state else "")
         )
-        self.pause.setText("恢复接单" if self.api.paused else "暂停接单")
+        self.pause.setEnabled(enabled)
+        self.pause.setText("恢复接单" if enabled and self.api.paused else "暂停接单")
         old = self.selected()
         self.rows = snap["rows"]
         with QSignalBlocker(self.table):
@@ -286,6 +299,8 @@ class QueueDialog(QDialog):
             hint = "请选择待恢复任务核对原通道。结果未确认时，窗桥不会重新发送。"
         elif snap.get("parked_total"):
             hint = "待接回任务需恢复原配置或重连原客户端，超出原排队期限后会失效。"
+        elif not enabled:
+            hint = "已接收的任务会继续处理。可在「API 管理」中重新开启服务。"
         elif self.api.paused:
             hint = "暂停期间会继续处理已接收的任务。"
         elif self.rows:

@@ -44,8 +44,11 @@ class NativeController:
         reply_parts=False,
         dot_message_max=None,
         progressive_parts=False,
+        *,
+        server=None,
     ):
         self.window, self.pending = window, pending
+        self.server = server
         self.policy = Policy(tuple(lanes), frozenset(allowed_functions), auto_approve)
         self.owned = {}
         self.unclaimed = {}
@@ -72,6 +75,16 @@ class NativeController:
         self._maintenance_error = False
         self.pending.verified_lanes = ()
         self.pending.verified_generations = {}
+
+    @property
+    def enabled(self):
+        # Embedded controllers without a managed listener retain their original behavior.
+        return self.server is None or self.server.enabled
+
+    def set_enabled(self, enabled):
+        if self.server is None:
+            raise OSError("No managed API listener.")
+        self.server.set_enabled(enabled)
 
     @property
     def paused(self):
@@ -177,7 +190,7 @@ class NativeController:
                 for lane, lease in self.recoveries.items()
             ]) or "无"),
             *timeout_line,
-            "新请求 " + ("已暂停" if self.paused else "可接收"),
+            "新请求 " + ("API 已关闭" if not self.enabled else "已暂停" if self.paused else "可接收"),
             (
                 "纯文本支持渐进分片回传（非上游逐 token 流式），工具与结构化输出完整校验后返回，无法获取上游实际用量。"
                 if self.progressive_parts

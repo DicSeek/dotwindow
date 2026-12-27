@@ -10,10 +10,10 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QStyle, QSystemTrayIcon
 
 
-def format_tray_status(snapshot, *, paused=False, taken_timeouts=0):
+def format_tray_status(snapshot, *, enabled=True, paused=False, taken_timeouts=0):
     """Build concise, content-free tooltip and menu status text from queue snapshot."""
     if not isinstance(snapshot, dict):
-        state = "已暂停" if paused else "运行中"
+        state = "API 已关闭" if not enabled else "已暂停" if paused else "运行中"
         tooltip = f"DotWindow · {state}"
         line = f"队列状态：{state}"
         if taken_timeouts:
@@ -25,19 +25,21 @@ def format_tray_status(snapshot, *, paused=False, taken_timeouts=0):
     queued = int(snapshot.get("queued_total", 0))
     qi = int(snapshot.get("queued_interactive", 0))
     qa = int(snapshot.get("queued_auxiliary", 0))
-    state = "已暂停接单" if paused else "接单中"
+    state = "API 已关闭" if not enabled else "已暂停接单" if paused else "接单中"
     recovery = snapshot.get("recovery_lanes", ())
     warning = f"待恢复 {','.join(recovery)} · " if recovery else ""
     if parked := snapshot.get("parked_total"):
         warning += f"待接回 {parked} · "
-    tooltip = f"DotWindow · {warning}{label} · 进行中 {in_flight} · 排队 {queued} · {state}"
+    tooltip = f"DotWindow · {state} · {warning}{label} · 进行中 {in_flight} · 排队 {queued}"
     if taken_timeouts:
         tooltip += f" · 超时取消 {taken_timeouts}"
     # Windows shell tooltip is limited to 127 chars.
     if len(tooltip) > 120:
         tooltip = tooltip[:117] + "..."
     line = f"{warning}{label}：进行中 {in_flight}，排队 {queued}（交互 {qi}/后台 {qa}）"
-    if paused:
+    if not enabled:
+        line = "API 已关闭 · " + line
+    elif paused:
         line += " [已暂停]"
     if taken_timeouts:
         line += f" [超时取消 {taken_timeouts}]"
@@ -86,6 +88,8 @@ class DotWindowTray:
         self.menu.addSeparator()
         show_action = self.menu.addAction("显示主窗口")
         show_action.triggered.connect(self.show_window)
+        manage_action = self.menu.addAction("API 管理…")
+        manage_action.triggered.connect(self.show_api_panel)
         queue_action = self.menu.addAction("API 任务队列…")
         queue_action.triggered.connect(window.show_queue_panel)
         self.pause_action = self.menu.addAction("暂停接单")
@@ -105,8 +109,7 @@ class DotWindowTray:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.show_window()
 
-    def _snapshot(self):
-        api = getattr(self.window, "native_api", None)
+    def _snapshot(self, api):
         if api is None:
             return None, False, 0
         pending = getattr(api, "pending", None)
@@ -122,11 +125,13 @@ class DotWindowTray:
     def refresh(self):
         if self.tray is None:
             return None
-        snap, paused, taken_timeouts = self._snapshot()
+        api = getattr(self.window, "native_api", None)
+        enabled = api is not None and getattr(api, "enabled", True)
+        snap, paused, taken_timeouts = self._snapshot(api)
         tooltip, line = format_tray_status(
-            snap, paused=paused, taken_timeouts=taken_timeouts
+            snap, enabled=enabled, paused=paused, taken_timeouts=taken_timeouts
         )
-        alerts = tuple(getattr(getattr(self.window, "native_api", None), "alerts", ()))
+        alerts = tuple(getattr(api, "alerts", ()))
         now = time.monotonic()
         self._last_shown = {key: at for key, at in self._last_shown.items() if now - at < 300}
         fresh = [a for a in alerts if a not in self._last_shown and a not in self._last_alerts]
@@ -142,10 +147,13 @@ class DotWindowTray:
         if self.status_action is not None:
             self.status_action.setText(line)
         if self.pause_action is not None:
-            api = getattr(self.window, "native_api", None)
-            self.pause_action.setEnabled(api is not None)
-            self.pause_action.setText("恢复接单" if paused else "暂停接单")
+            self.pause_action.setEnabled(enabled)
+            self.pause_action.setText("恢复接单" if enabled and paused else "暂停接单")
         return tooltip, line
+
+    def show_api_panel(self):
+        self.show_window()
+        self.window.show_api_panel()
 
     def show_window(self):
         if hasattr(self.window, "showNormal"):
@@ -159,7 +167,7 @@ class DotWindowTray:
 
     def toggle_pause(self):
         api = getattr(self.window, "native_api", None)
-        if api is None:
+        if api is None or not getattr(api, "enabled", True):
             return False
         api.paused = not bool(getattr(api, "paused", False))
         self.refresh()

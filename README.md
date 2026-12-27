@@ -18,7 +18,9 @@ The desktop interface and detailed guides are in Chinese. English setup instruct
 
 HTTP clients may set a single X-DotWindow-Priority header to low, normal or high. Waiting jobs gain one level every 30 seconds. Diagnostics report lane scores, continuation hits, first and complete replies, and transport write times. Client receipt is tracked only when the authenticated client explicitly confirms it.
 
-The desktop API starts with lane A by default. The chat sidebar and the desktop API have separate lane settings. Open **… → API 任务队列…** from the main window or the desktop tray menu to check progress, pause new requests, cancel a selected job or review a pending receipt. **默认通道…** changes the desktop default on the next launch. Check the original conversation before discarding a reply or retrying an interrupted task. See the [queue and recovery guide](docs/NATIVE-API-SCHEDULER.zh-CN.md).
+Open **API 管理** (API Management) below **通道池** in the sidebar. You can start or stop the local API, copy its address, check lane verification, and open the queue and diagnostics. Stopping the service releases the port. Pausing admissions keeps the port listening and stops new jobs from entering the queue. Both actions let accepted jobs continue.
+
+The standard app starts with the API off. Users with an existing desktop API pairing can turn it on and approve requests individually. The switch applies to the current run. Native API launch settings still apply at startup. The API defaults to lane A and keeps its own lane settings. Use **设置默认通道** to choose the lanes for the next API startup. See the [queue and recovery guide](docs/NATIVE-API-SCHEDULER.zh-CN.md).
 
 When reading older messages, click **最新消息** to return to the newest reply. The button counts new messages while you read. Chat and project windows open the latest 40 messages first. Scroll to the top or click **加载更早消息** to load an earlier page without losing your place.
 
@@ -34,7 +36,7 @@ Only use trusted projects without secrets. Project test scripts run as your Wind
 
 You need Dot, private ChatGPT Sites, Site service credentials, and event subscriptions. Choosing a model also requires access to Dot’s subagent tools. Available models and reasoning levels depend on your account.
 
-1. Extract the entire ZIP and launch **DotWindow.exe**. No Python installation is required. Version 1.3.2 is unsigned and was tested offline on Windows 11 x64.
+1. Extract the entire ZIP and launch **DotWindow.exe**. No Python installation is required. Version 1.4.0 is unsigned and was tested offline on Windows x64.
 2. Open the built-in guide to deploy your private Site and pair at least one Dot conversation. The ZIP includes a Site template and a setup wizard. Run `Setup.cmd` to review the pairing later. Select **检查已部署版本** to verify support for batched replies without sending a chat message.
 3. Click **新建 Dot 聊天**, choose a model and reasoning level, then confirm your first message. Dot creates an assistant for that conversation.
 

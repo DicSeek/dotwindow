@@ -111,6 +111,46 @@ class TrayTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_closed_api_preserves_queue_and_blocks_stale_pause_actions(self):
+        from windowbridge.api.queue_dialog import QueueDialog
+        from windowbridge.responses_api import Call
+
+        pending = NativeRuntime()
+        self.addCleanup(pending.close)
+        pending.owner_scope = "test"
+        pending.admit(Call("example"), owner="test", operation="responses", digest="a" * 64)
+        win = workspace.QMainWindow()
+        self.addCleanup(win.close)
+        api = win.native_api = SimpleNamespace(enabled=False, paused=True, pending=pending)
+        win.show_api_panel = MagicMock()
+        panel = QueueDialog(win)
+        self.addCleanup(panel.close)
+        tray = DotWindowTray(win, available=False)
+        tray.tray = tray.pause_action = MagicMock()
+        self.addCleanup(tray.close)
+
+        tray.toggle_pause()
+        panel.toggle_pause()
+        self.assertTrue(api.paused)
+        for text in (*tray.refresh(), panel.summary.text()):
+            self.assertIn("API 已关闭", text)
+            self.assertIn("排队 1", text)
+            self.assertNotIn("已暂停", text)
+        self.assertEqual(panel.table.rowCount(), 1)
+        self.assertFalse(panel.pause.isEnabled())
+        tray.pause_action.setEnabled.assert_called_with(False)
+        with patch.object(tray, "show_window") as show:
+            tray.show_api_panel()
+            show.assert_called_once()
+            win.show_api_panel.assert_called_once()
+
+        api.enabled = True
+        tray.refresh()
+        panel.refresh()
+        self.assertTrue(panel.pause.isEnabled())
+        self.assertEqual(panel.pause.text(), "恢复接单")
+        tray.pause_action.setEnabled.assert_called_with(True)
+
     def test_alerts_redact_queue_data_and_notify_once_until_cleared(self):
         from windowbridge.responses_api import Call
 

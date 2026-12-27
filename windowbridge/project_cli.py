@@ -187,7 +187,7 @@ class Project:
 
     def available(self):
         w = self.window
-        return (w.native_api.verified("A") and not w.native_api.is_held("A")
+        return (w.native_api.enabled and w.native_api.verified("A") and not w.native_api.is_held("A")
                 and w.available("A", native=True) and
                 w.states["A"].get("sessionBound") is True and not w.native_api.paused)
 
@@ -198,7 +198,7 @@ class Project:
             QMessageBox.information(self.window, "Codex", "项目终端已打开。请先退出当前终端会话。")
             return
         if not self.available():
-            QMessageBox.information(self.window, "Codex", "请等待 A 验证、绑定且空闲，确认 API 未暂停。")
+            QMessageBox.information(self.window, "Codex", "请等待 A 验证、绑定且空闲，确认 API 已开启并接单。")
             return
         try:
             args, env = command(self.exe, self.home, self.project, self.mode, self.effort, self.token, resume)
