@@ -13,6 +13,9 @@ from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QShortcut, QTe
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QHBoxLayout,
     QInputDialog,
@@ -33,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .agents import Agents
+from .assistant_jobs import Outbox, QueuedChat
 from .channel_pool import (
     PENDING,
     TERMINAL,
@@ -45,7 +49,7 @@ from .channel_pool import (
 )
 from .chatview import STYLE as CHAT_STYLE
 from .chatview import ChatPaper, LatestMessages, Launcher, markdown_cache, switcher
-from .children import EFFORTS, MODELS, Threads, choices, default
+from .children import EFFORTS, MODELS, Threads, choices, command, default
 from .composer import Attachments, Picker, preview
 from .config import profile, settings
 from .conversations import LANES, request, verify_round
@@ -223,6 +227,18 @@ class Turn:
         return text
 
 
+BATCH_GREETING = "请仅回复“已就绪”。"
+
+
+@dataclass
+class ChildBatch:
+    lane: str
+    generation: str
+    configs: list[tuple[str, str]]
+    completed: int = 0
+    current: str = ""
+
+
 class Window(ChannelPool, Attachments, QMainWindow):
     completed = Signal(str, object, object)
     native_wake = Signal()
@@ -236,7 +252,7 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.setWindowIcon(icon("panel", "#2062cd"))
         self.resize(1180, 790)
         self.setMinimumSize(830, 560)
-        self.h, self.store = history, Threads(history)
+        self.h = history
         self.agent_turn = Turn
         history.db.execute(
             "CREATE TABLE IF NOT EXISTS channel_pool (id INTEGER PRIMARY KEY, lanes TEXT NOT NULL)"
@@ -248,9 +264,14 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.api_tray = None
         self.agent_widgets = (Editor, box, btn, label)
         self.agents = Agents(self)
+        self.store = Threads(history, self.agents)
         self.states = {}
         self.chats = {}
         self._loaded_bindings = {}
+        self.child_batch = None
+        self.child_reference = None
+        self.chat_queue = {}
+        self.outbox = Outbox(history.db)
         self.markdown = markdown_cache()
         self.current = self.lanes[0]
         self.drafts = {}
@@ -289,14 +310,13 @@ class Window(ChannelPool, Attachments, QMainWindow):
         col.addLayout(head)
         col.addSpacing(7)
         col.addWidget(
-            btn(
-                "new",
-                "选择项目并打开独立窗口  Ctrl+N",
-                self.agents.create,
-                "  新建 Dot Agent",
-            )
+            btn("child", "选择通道及子助手模型", self.new, "  新建 Dot 子助手")
         )
-        col.addWidget(btn("chat", "通过空闲通道聊天", self.new, "  新建 Dot 聊天"))
+        self.batch_button = btn(
+            "child", "通过一个 Dot 主对话创建多个子助手", self.batch_dialog, "  批量创建子助手"
+        )
+        col.addWidget(self.batch_button)
+        col.addWidget(btn("queue", "管理助手、队列、协作与统计", self.show_center, "  子助手中心"))
         col.addWidget(
             btn("panel", "管理通道和复制订阅规则", self.manage_pool, "  通道池")
         )
@@ -389,17 +409,29 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.context = label("")
         row.addWidget(self.context)
         row.addStretch()
-        self.model = Picker("选择模型", True)
-        for model in MODELS:
-            if model != "gpt-6.3-astra":
-                self.model.addItem(model)
-        self.model.addItem("gpt-6.3-astra · 暂不可用")
-        self.model.model().item(self.model.count() - 1).setEnabled(False)
-        self.model.setCurrentText("gpt-6-luna")
-        self.model.currentTextChanged.connect(self.efforts)
-        self.level = Picker("推理等级")
-        self.efforts()
-        self.level.setCurrentIndex(self.level.findData("low"))
+        self.child_lane = Picker("选择 Dot 主对话", kind="lane")
+        self.reload_child_lanes()
+        self.child_lane.currentIndexChanged.connect(self.update_controls)
+        self.child_ref = QPushButton("已有引用")
+        self.child_ref.setToolTip("绑定 Dot 已有子助手")
+        self.child_ref.clicked.connect(self.set_child_reference)
+        self.parent_options = QWidget()
+        parent_row = box(self.parent_options, h=True)
+        parent_row.addWidget(label("Dot 主对话"))
+        parent_row.addWidget(self.child_lane)
+        parent_row.addWidget(self.child_ref)
+        parent_row.addStretch()
+        self.preset = QComboBox()
+        self.preset.setAccessibleName("模型预设")
+        for title, values in [("自定义", None), ("快速", ("gpt-6-luna", "low")),
+                              ("均衡", ("gpt-6.2-astra", "medium")), ("深度", ("gpt-6.2-astra", "ultra"))]:
+            self.preset.addItem(title, values)
+        parent_row.addWidget(self.preset)
+        comp.addWidget(self.parent_options)
+        self.model, self.level = self.child_pickers("gpt-6-luna", "low")
+        self.preset.activated.connect(self.apply_preset)
+        self.model.currentTextChanged.connect(lambda: self.preset.setCurrentIndex(0))
+        self.level.currentIndexChanged.connect(lambda: self.preset.setCurrentIndex(0))
         row.addWidget(self.model)
         row.addWidget(self.level)
         self.go = btn("up", "发送  Enter", self.send)
@@ -407,9 +439,6 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.go.setFixedSize(36, 36)
         self.stop = QPushButton("停止本轮")
         self.stop.setAccessibleName("停止当前会话的本轮请求")
-        self.stop.setToolTip(
-            "只释放本轮占用的通道，不会停止其他会话或撤回已取件的远端工作。"
-        )
         self.stop.clicked.connect(self.stop_current)
         row.addWidget(self.stop)
         row.addWidget(self.go)
@@ -450,12 +479,89 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.quick.setVisible(hidden)
         self.fit()
 
-    def efforts(self):
-        model = self.model.currentText()
-        self.level.clear()
-        for key in choices(model):
-            self.level.addItem(EFFORTS[key] + " · " + key, key)
-        self.level.setCurrentIndex(self.level.findData(default(model)))
+    def show_center(self, tab=0):
+        from .assistant_center import AssistantCenter
+
+        if not hasattr(self, "center"):
+            self.center = AssistantCenter(self)
+        self.center.tabs.setCurrentIndex(int(tab))
+        self.center.show()
+        self.center.raise_()
+        self.center.activateWindow()
+
+    def apply_preset(self, index):
+        config = self.preset.itemData(index)
+        if config:
+            model, effort = config
+            self.model.setCurrentText(model)
+            self.level.setCurrentIndex(self.level.findData(effort))
+            self.preset.setCurrentIndex(index)
+
+    @staticmethod
+    def child_pickers(selected, effort):
+        model = Picker("选择模型", True)
+        for name in MODELS:
+            if name != "gpt-6.3-astra":
+                model.addItem(name)
+        model.addItem("gpt-6.3-astra · 暂不可用")
+        model.model().item(model.count() - 1).setEnabled(False)
+        model.setCurrentText(selected)
+        level = Picker("推理等级")
+
+        def refresh_levels(name):
+            if name not in MODELS:
+                return
+            level.clear()
+            for key in choices(name):
+                level.addItem(EFFORTS[key] + " · " + key, key)
+            level.setCurrentIndex(level.findData(default(name)))
+
+        model.currentTextChanged.connect(refresh_levels)
+        refresh_levels(selected)
+        level.setCurrentIndex(level.findData(effort))
+        return model, level
+
+    def reload_child_lanes(self):
+        choices = self.child_lane
+        selected = choices.currentData()
+        blocked = choices.blockSignals(True)
+        choices.clear()
+        choices.addItem("自动", "")
+        for lane in self.lanes:
+            choices.addItem("主聊 " + lane, lane)
+        choices.setCurrentIndex(max(choices.findData(selected), 0))
+        choices.blockSignals(blocked)
+
+    def set_child_reference(self):
+        lane = self.child_lane.currentData()
+        if self.child_reference and not self.reference_for(lane):
+            self.child_reference = None
+            self.update_controls()
+            return
+        if not lane or not self.verified(lane):
+            QMessageBox.information(self, "已有子助手", "请先手动选择子助手所属的已验证 Dot 主对话。")
+            return
+        gen = self.states[lane]["generation"]
+        ref, ok = QInputDialog.getText(
+            self, "绑定已有子助手",
+            f"粘贴通道 {lane} 的 Dot 主对话返回的原生子助手引用。留空则请 Dot 创建。",
+            text=self.reference_for(lane),
+        )
+        if ok:
+            ref = ref.strip()
+            if len(ref) > 256 or ref == "实际可续接的引用":
+                QMessageBox.warning(self, "无效引用", "请输入 Dot 返回的实际可续接引用。")
+                return
+            if self.states.get(lane, {}).get("generation") != gen:
+                QMessageBox.warning(self, "绑定已变更", "请核对 Dot 主对话后重新填写引用。")
+                return
+            self.child_reference = (lane, gen, ref) if ref else None
+            self.update_controls()
+
+    def reference_for(self, lane):
+        gen = self.states.get(lane, {}).get("generation")
+        ref = self.child_reference
+        return ref[2] if ref and ref[:2] == (lane, gen) else ""
 
     def sync_chats(self, lane, gen):
         previous = {k: v for k, v in self.chats.items() if v.get("lane", "A") == lane}
@@ -481,7 +587,7 @@ class Window(ChannelPool, Attachments, QMainWindow):
         if key in self.lanes:
             return "窗桥 " + key
         if key == "new":
-            return "新对话"
+            return "新建 Dot 子助手"
         return self.chats[key]["title"]
 
     def refresh_recent(self):
@@ -508,6 +614,8 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 if "folder" in data
                 else "聊天"
             )
+            if data.get("channel"):
+                state = data["channel"]
             title = (
                 self.fontMetrics()
                 .elidedText(data["title"], Qt.ElideRight, 340)
@@ -523,6 +631,10 @@ class Window(ChannelPool, Attachments, QMainWindow):
             self.recent.addWidget(button)
 
     def sidebar(self):
+        self.assistant_catalog = {
+            "dot-window-" + child["channel"]: key for key, child in self.chats.items()
+            if child.get("channel") and child.get("handle") and not child.get("archived")
+        }
         if self.current == "home" and getattr(self, "recent", None) is not None:
             self.refresh_recent()
         self.filter_sidebar()
@@ -549,11 +661,25 @@ class Window(ChannelPool, Attachments, QMainWindow):
             item.setToolTip(data["folder"] + "\n" + data["title"])
             item.setData(Qt.UserRole, key)
             self.list.addItem(item)
-        for key in [*self.lanes, *self.chats]:
-            if self.chats.get(key, {}).get("archived") and not query:
+        ordered = sorted(self.chats, key=lambda k: not self.chats[k].get("pinned"))
+        for key in [*ordered, *self.lanes]:
+            child = self.chats.get(key, {})
+            if child.get("archived") and not query:
                 continue
             name = self.name(key)
-            if query not in name.casefold():
+            if child.get("marker"):
+                name = child["marker"] + " " + name
+            if child.get("pinned"):
+                name = "★ " + name
+            if key in self.chat_queue:
+                name = "排队 · " + name
+            elif child.get("failed"):
+                name = "需核对 · " + name
+            elif child and not child.get("handle"):
+                name = "待确认 · " + name
+            if child.get("channel"):
+                name = f"{child['channel']} · {name}"
+            if query not in (name + " " + child.get("group", "") + " " + child.get("model", "")).casefold():
                 continue
             item = QListWidgetItem(
                 icon(
@@ -563,7 +689,10 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 ("●  " if key in self.unread else "") + name,
             )
             item.setData(Qt.UserRole, key)
-            item.setToolTip(name)
+            item.setToolTip(
+                f"Dot 主对话 {key}" if key in self.lanes
+                else f"{name} · {child['model']} / {child['effort']}"
+            )
             self.list.addItem(item)
             if self.current == key:
                 self.list.setCurrentItem(item)
@@ -573,6 +702,182 @@ class Window(ChannelPool, Attachments, QMainWindow):
         item = self.list.item(0) if self.search.text().strip() else self.list.currentItem()
         if item:
             self.select(item.data(Qt.UserRole))
+
+    def batch_dialog(self):
+        if self.child_batch:
+            self.end_batch("已停止后续创建，已发请求可在对应会话查看。")
+            return
+        lanes = {lane: self.states[lane]["generation"] for lane in self.lanes
+                 if self.available(lane)}
+        if not lanes:
+            QMessageBox.information(self, "批量创建子助手", "请先在通道池验证一个空闲的 Dot 主对话。")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("批量创建 Dot 子助手")
+        dialog.resize(480, 390)
+        layout = box(dialog, pad=18, space=12)
+        header = box(h=True)
+        header.addWidget(label("Dot 主对话", "title"))
+        parent = Picker("选择 Dot 主对话", kind="lane")
+        for lane in lanes:
+            parent.addItem("主聊 " + lane, lane)
+        if self.child_lane.currentData() in lanes:
+            parent.setCurrentIndex(parent.findData(self.child_lane.currentData()))
+        header.addWidget(parent)
+        header.addStretch()
+        templates = QPushButton("载入组合")
+        save = QPushButton("保存组合")
+        header.addWidget(templates)
+        header.addWidget(save)
+        layout.addLayout(header)
+        hint = label(
+            f"每行创建一个独立子助手通道，依次发送「{BATCH_GREETING}」确认引用。每次创建都可能消耗额度。"
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        rows = box(content)
+        rows.setAlignment(Qt.AlignTop)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        controls = box(h=True)
+        add = QPushButton("添加助手")
+        remove = QPushButton("移除末行")
+        controls.addWidget(add)
+        controls.addWidget(remove)
+        controls.addStretch()
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        confirm = buttons.button(QDialogButtonBox.Ok)
+        confirm.setAutoDefault(False)
+        controls.addWidget(buttons)
+        layout.addLayout(controls)
+        fields = []
+
+        def update_count():
+            add.setEnabled(len(fields) < len(LANES))
+            remove.setEnabled(len(fields) > 1)
+            confirm.setText(f"创建 {len(fields)} 个")
+
+        def add_row(checked=False, config=None):
+            source, level = fields[-1] if fields else (self.model, self.level)
+            model, effort = self.child_pickers(*(config or (source.currentText(), level.currentData())))
+            fields.append((model, effort))
+            row = QWidget()
+            line = box(row, h=True)
+            line.addWidget(label(f"助手 {len(fields)}"))
+            line.addStretch()
+            line.addWidget(model)
+            line.addWidget(effort)
+            rows.addWidget(row)
+            update_count()
+
+        def remove_row():
+            fields.pop()
+            rows.takeAt(len(fields)).widget().deleteLater()
+            update_count()
+
+        def save_combination():
+            name, ok = QInputDialog.getText(dialog, "保存组合", "组合名称（同名覆盖）")
+            if ok and name.strip():
+                configs = [(model.currentText(), effort.currentData()) for model, effort in fields]
+                try:
+                    self.outbox.save_template(name.strip(), configs)
+                except (OSError, RuntimeError, sqlite3.Error):
+                    QMessageBox.warning(dialog, "保存失败", "请检查本机存储。")
+
+        def load_combination():
+            try:
+                saved = self.outbox.templates()
+            except (ValueError, OSError, RuntimeError, sqlite3.Error):
+                QMessageBox.warning(dialog, "读取失败", "请检查本机存储。")
+                return
+            if not saved:
+                QMessageBox.information(dialog, "载入组合", "请先保存一组模型和等级。")
+                return
+            name, ok = QInputDialog.getItem(dialog, "载入组合", "组合名称", list(saved), 0, False)
+            if ok:
+                configs = saved[name]
+                if any(m not in MODELS or m == "gpt-6.3-astra" or e not in choices(m) for m, e in configs):
+                    QMessageBox.warning(dialog, "组合不可用", "请核对模型和推理等级。")
+                    return
+                while fields:
+                    remove_row()
+                for config in configs:
+                    add_row(config=config)
+
+        save.clicked.connect(save_combination)
+        templates.clicked.connect(load_combination)
+        for _ in range(3):
+            add_row()
+        add.clicked.connect(add_row)
+        remove.clicked.connect(remove_row)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        try:
+            if dialog.exec() != QDialog.Accepted:
+                return
+            lane = parent.currentData()
+            if not self.available(lane) or self.states[lane]["generation"] != lanes[lane]:
+                QMessageBox.information(self, "批量创建子助手", "主对话已变更或正在忙，请重新选择。")
+                return
+            configs = [(model.currentText(), effort.currentData()) for model, effort in fields]
+            self.child_batch = ChildBatch(lane, lanes[lane], configs)
+            self.search.clear()
+            self.pump_child_batch()
+        finally:
+            dialog.deleteLater()
+
+    def end_batch(self, reason):
+        batch = self.child_batch
+        self.child_batch = None
+        self.batch_button.setText("  批量创建子助手")
+        QMessageBox.information(self, "批量创建子助手",
+                                f"主对话 {batch.lane} 已确认 {batch.completed}/{len(batch.configs)} 个子助手。{reason}")
+
+    def pump_child_batch(self):
+        batch = self.child_batch
+        lane, gen = batch.lane, batch.generation
+        if (not self.verified(lane) or self.states[lane].get("generation") != gen
+                or lane in self.errors):
+            self.end_batch("连接或绑定已变更，已停止后续创建。")
+            return
+        if batch.current:
+            child = self.chats.get(batch.current, {})
+            if child.get("handle"):
+                batch.completed += 1
+                batch.current = ""
+                if batch.completed == len(batch.configs):
+                    self.end_batch("请从侧栏选择子助手通道。")
+                    return
+            elif self.available(lane):
+                self.end_batch(f"{child.get('channel', lane)} 未收到匹配回执，请核对对应会话。")
+                return
+            else:
+                return
+        self.batch_button.setText(f"  停止批量创建 · {batch.completed}/{len(batch.configs)}")
+        if not self.available(lane):
+            return
+        model, effort = batch.configs[batch.completed]
+        child = self.new_child(lane, gen, model, effort, f"{model} · {EFFORTS[effort]}")
+        mid = str(uuid4())
+        try:
+            payload = self.store.begin(gen, child, mid, BATCH_GREETING)
+            self.sync_chats(lane, gen)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError):
+            self.end_batch("保存子助手失败，请检查本机记录。")
+            return
+        batch.current = child["alias"]
+        self.submit_chat(lane, gen, batch.current, mid, payload)
+
+    def new_child(self, lane, gen, model, effort, title):
+        child = self.store.new(gen, title, model, effort, pending=True)
+        # The alias identifies the assistant. The short number is for the sidebar.
+        number = 1 + sum(c.get("lane", "A") == lane for c in self.chats.values())
+        child.update(lane=lane, channel=f"{lane}-{number:02d}")
+        return child
 
     def new(self):
         self.select("new")
@@ -612,9 +917,11 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.setAcceptDrops(conversation)
         self.status.setVisible(conversation)
         self.api_manage_button.setChecked(key == "api")
-        self.title.show_title(self.name(key))
+        channel = self.chats.get(key, {}).get("channel")
+        self.title.show_title(f"{channel} · {self.name(key)}" if channel else self.name(key))
         self.model.setVisible(key == "new")
         self.level.setVisible(key == "new")
+        self.parent_options.setVisible(key == "new")
         if key == "api":
             from .api.management import ApiManagementPage
 
@@ -647,11 +954,12 @@ class Window(ChannelPool, Attachments, QMainWindow):
         stack = box(content, pad=22, space=14)
         if key == "home":
             stack.addStretch()
-            stack.addWidget(label("今天想做什么？", "hero"))
+            stack.addWidget(label("我的 Dot 子助手", "hero"))
             actions = box(h=True, space=12)
             for title, symbol, action, style in (
-                ("  新建项目会话", "new", self.agents.create, "primary"),
-                ("  开始聊天", "chat", self.new, "secondary"),
+                ("  新建 Dot 子助手", "child", self.new, "primary"),
+                ("  多助手协作", "queue", lambda: self.show_center(2), "secondary"),
+                ("  新建项目会话", "new", self.agents.create, "secondary"),
             ):
                 button = btn(symbol, title.strip(), action, title)
                 button.setObjectName(style)
@@ -660,15 +968,22 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 actions.addWidget(button)
             actions.addStretch()
             stack.addLayout(actions)
+            tools = box(h=True)
+            for index, title in ((0, "助手管理"), (1, "任务队列"), (3, "用量统计")):
+                button = QPushButton(title)
+                button.clicked.connect(lambda checked=False, tab=index: self.show_center(tab))
+                tools.addWidget(button)
+            tools.addStretch()
+            stack.addLayout(tools)
             self.recent = box(space=8)
             stack.addLayout(self.recent)
             self.refresh_recent()
         else:
             stack.addStretch()
             for line, style in [
-                ("新建 Dot 聊天" if key == "new" else "今天想聊什么？", "hero"),
+                ("新建 Dot 子助手" if key == "new" else "今天想聊什么？", "hero"),
                 (
-                    "需要读写文件或运行检查？按 Ctrl+N 新建项目会话。"
+                    "选择主对话、模型和推理等级。每个子助手有独立的聊天通道。"
                     if key == "new"
                     else "在下方输入消息开始对话",
                     "hint",
@@ -712,6 +1027,17 @@ class Window(ChannelPool, Attachments, QMainWindow):
         return bool(intent and intent[1:] == (key, mid))
 
     def stop_current(self):
+        if self.current in self.chat_queue:
+            try:
+                self.outbox.cancel(self.chat_queue[self.current])
+            except sqlite3.Error:
+                QMessageBox.warning(self, "取消失败", "请检查本机数据库后重试。")
+                return
+            self.chat_queue.pop(self.current)
+            self.sidebar()
+            self.update_controls()
+            self.editor.setFocus()
+            return
         lane = self.lane()
         turn = self.turns.get(lane)
         if turn is not None:
@@ -798,10 +1124,21 @@ class Window(ChannelPool, Attachments, QMainWindow):
         can_stop = own and (
             submitting or (stage in PENDING and s.get("kind") != "test")
         )
-        self.stop.setVisible(can_stop)
+        queued = self.current in self.chat_queue
+        self.stop.setVisible(can_stop or queued)
+        self.editor.setReadOnly(queued)
+        self.photo.setEnabled(not queued)
+        self.strip.setEnabled(not queued)
+        if self.current not in ("home", "api"):
+            self.setAcceptDrops(not queued)
         stopping = bool(turn and self.stop_requested(lane, self.current, turn.mid))
         self.stop.setEnabled(not stopping)
-        self.stop.setText("正在停止…" if stopping else "停止本轮")
+        stop_label = "正在停止…" if stopping else "停止本轮"
+        self.stop.setText("取消排队" if queued else stop_label)
+        self.stop.setAccessibleName(self.stop.text())
+        self.stop.setToolTip(
+            "撤下本地排队消息并保留草稿" if queued else "仅停止当前会话的本轮请求"
+        )
         status = {
             "cancelled": "已停止",
             "timed_out": "等待超时",
@@ -859,15 +1196,23 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.status.setToolTip(turn.summary(now) if turn else "")
         context = ""
         note = ""
+        invalid_ref = False
         if self.current == "new":
-            note = f"通过 {lane} 创建并转交消息 · 可用模型以账号实际权限为准"
+            invalid_ref = bool(self.child_reference and not self.reference_for(lane))
+            self.child_ref.setText("已填引用" if self.child_reference else "已有引用")
+            if invalid_ref:
+                note = "主对话已变更。请切回原主对话，或点击已填引用清除后重新选择。"
+            elif self.child_reference:
+                note = f"通过主对话 {lane} 续聊已有子助手。回执匹配后完成绑定。"
+            else:
+                note = f"通过 {lane} 的 Dot 主对话创建独立子助手通道。"
         elif child:
             context = child["model"] + "   /   " + EFFORTS[child["effort"]]
-            note = (
-                f"通过 {lane} 续聊 · 配置来自 Dot 回执"
-                if child.get("handle")
-                else "尚未确认创建 · 请核对 Dot 的结果，需要重试时请开新对话"
-            )
+            if child.get("handle"):
+                channel = child.get("channel", lane)
+                note = f"通道 {channel} · 通过 Dot 主对话 {lane} 续聊原助手"
+            else:
+                note = "尚未收到有效回执。请核对 Dot 的结果，再开新会话。"
         if not self.verified(lane):
             note = f"通道 {lane} 需独立订阅并通过两轮验证。请在右上角菜单查看连接。"
         elif waiting and turn and turn.key != self.current:
@@ -890,12 +1235,23 @@ class Window(ChannelPool, Attachments, QMainWindow):
             note = "通知未确认，请核对原对话。客户端不会重发消息。"
         elif not self.available(lane):
             note = f"通道 {lane} 正在确认状态，请勿重复发送。"
+        can_queue = self.can_queue_chat(key=self.current, lane=lane)
+        if queued:
+            waiting_keys = [key for key, job in self.chat_queue.items() if job.lane == lane]
+            position = waiting_keys.index(self.current) + 1
+            self.status.setText("已排队")
+            note = f"主对话 {lane} · 排队第 {position} 位，空闲后自动发送。取消排队可编辑草稿。"
+        elif can_queue:
+            note = f"主对话 {lane} 正忙。确认后将排队发送给当前子助手。"
+        self.go.setToolTip("排队发送  Enter" if can_queue else "发送  Enter")
         self.note.setText(self.errors.get(lane) or note)
         self.note.setVisible(bool(self.note.text()))
         self.context.setText(context)
         self.go.setEnabled(
             bool(
-                self.available(lane)
+                not queued
+                and (self.available(lane) or can_queue)
+                and not invalid_ref
                 and (not child or child.get("handle"))
                 and (self.editor.toPlainText().strip() or self.images.get(self.current))
             )
@@ -1076,6 +1432,10 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 timer.setInterval(interval)
 
     def tick(self):
+        if self.chat_queue and not QApplication.activeModalWidget():
+            self.pump_chat_queue()
+        if self.child_batch:
+            self.pump_child_batch()
         if self.agents.queue:
             self.agents.pump()
         if not self.busy and not self.agents.queue:
@@ -1205,6 +1565,15 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 elif key and self.store.owner(gen, mid, lane) == key:
                     self.store.finish(gen, mid, s["answer"])
                     self.sync_chats(lane, gen)
+                    entry = getattr(self, "api_turn", None)
+                    if entry and entry[:3] == (lane, gen, mid) and entry[3].assistant_key == key:
+                        from .protect import unprotect
+
+                        row = self.h.db.execute(
+                            "SELECT body FROM messages WHERE lane=? AND generation=? AND mid=? AND side='Dot'",
+                            (key, gen, mid),
+                        ).fetchone()
+                        self.complete_api_turn(lane, gen, mid, answer=unprotect(row[0]).decode() if row else None)
                 else:
                     # Another desktop owns this receipt. Do not display or acknowledge it.
                     self.errors[lane] = (
@@ -1246,6 +1615,10 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self._loaded_bindings.pop(lane, None)
         redraw = old != gen and self.lane() == lane
         if old and old != gen:
+            for key, job in list(self.chat_queue.items()):
+                if job.lane == lane:
+                    self.outbox.cancel(job)
+                    self.chat_queue.pop(key)
             for key in [lane, *(k for k, c in self.chats.items() if c.get("lane", "A") == lane)]:
                 self.drafts.pop(key, None)
                 self.images.pop(key, None)
@@ -1255,7 +1628,13 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 self.current = lane
         if gen and lane == "A":
             self.store.recover(gen)
+        if gen and self.verified(lane):
+            state = self.states[lane]
+            active = state.get("mid") if not state.get("seen") else None
+            self.store.reconcile_pending(gen, lane, active)
         changed = self.sync_chats(lane, gen)
+        if gen and lane in self.lanes:
+            self.restore_jobs(self.outbox.load(lane, gen))
         self._loaded_bindings[lane] = gen
         return redraw or (changed and self.lane() == lane)
 
@@ -1272,7 +1651,12 @@ class Window(ChannelPool, Attachments, QMainWindow):
             return
         if not call.live():
             return
-        if self.current != lane or not self.verified(lane):
+        if call.assistant_key:
+            if (self.current != call.assistant_key or self.lane() != lane
+                    or not self.assistant_ready(call, lane)):
+                call.finish(409, error("lane_unavailable", "Select the requested assistant on the configured idle lane."))
+                return
+        elif self.current != lane or not self.verified(lane):
             call.finish(409, error("lane_unavailable", "Select the configured, verified direct lane when it is idle."))
             return
         state = self.states[lane]
@@ -1298,6 +1682,92 @@ class Window(ChannelPool, Attachments, QMainWindow):
         self.send(api_call=call)
         if not self.api_turn or self.api_turn[3] is not call:
             call.finish(409, error("not_sent", "The desktop did not send this request."))
+
+    def assistant_ready(self, call, lane):
+        return (self.assistant_catalog.get(call.assistant_model) == call.assistant_key
+                and self.verified(lane) and self.available(lane) and lane not in self.errors
+                and not any(job.lane == lane for job in self.chat_queue.values()))
+
+    def can_queue_chat(self, key, lane):
+        if (key in self.chat_queue or not self.chats.get(key, {}).get("handle")
+                or not self.verified(lane) or lane in self.errors):
+            return False
+        if any(job.lane == lane for job in self.chat_queue.values()):
+            return True
+        turn = self.turns.get(lane)
+        if not turn or turn.key == key or turn.key not in self.chats:
+            return False
+        state = self.states[lane]
+        return self.busy.get(lane) == "send" or state.get("stage") in ("sending", "received", "taken")
+
+    def restore_jobs(self, jobs):
+        for key, job in jobs.items():
+            if key in self.chat_queue:
+                continue
+            self.chat_queue[key] = job
+            if key == self.current:
+                self.editor.setPlainText(job.draft)
+            else:
+                self.drafts[key] = (job.draft, 0, 0)
+            if job.photos:
+                self.images[key] = list(job.photos)
+        if jobs:
+            self.sidebar()
+            self.update_controls()
+
+    def pump_chat_queue(self):
+        checked = set()
+        for key, job in list(self.chat_queue.items()):
+            lane = job.lane
+            if lane in checked or not self.verified(lane) or lane in self.errors:
+                continue
+            checked.add(lane)
+            state = self.states.get(lane, {})
+            child = self.chats.get(key, {})
+            draft = (self.editor.toPlainText() if self.current == key
+                     else self.drafts.get(key, ("",))[0])
+            valid = (
+                draft == job.draft and tuple(self.images.get(key, ())) == job.photos
+                and state.get("generation") == job.generation
+                and job.matches(child)
+                and (not job.photos or state.get("imageVersion") == 1)
+            )
+            if valid and not self.available(lane):
+                continue
+            try:
+                if not valid:
+                    raise ValueError("连接、附件能力或子助手绑定已变更。")
+                text = self.outbox.resolve(job)
+                if text is None:
+                    continue
+                mid = job.mid
+                with self.h.db:
+                    if job.photos:
+                        self.save_images(mid, job.photos)
+                    payload = self.store.begin(job.generation, child, mid, text, job.instruction, queued=True)
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                try:
+                    self.outbox.cancel(job)
+                except sqlite3.Error:
+                    self.errors[lane] = "本机排队记录暂时不可写。"
+                    return
+                self.chat_queue.pop(key)
+                self.sidebar()
+                self.update_controls()
+                reason = str(exc) if isinstance(exc, ValueError) else "请检查本机记录。"
+                QMessageBox.warning(self, "排队消息未发送", f"{child.get('channel', lane)} · {reason}")
+                return
+            self.chat_queue.pop(key)
+            self.drafts.pop(key, None)
+            self.images.pop(key, None)
+            if self.current == key:
+                self.editor.clear()
+            self.submit_chat(lane, job.generation, key, mid, payload, list(job.photos))
+            if self.current == key:
+                self.render()
+            else:
+                self.sidebar()
+            return
 
     def send(self, *, api_call=None):
         if api_call is not None:
@@ -1338,9 +1808,16 @@ class Window(ChannelPool, Attachments, QMainWindow):
         title = self.name(key)
         model = self.model.currentText()
         effort = self.level.currentData()
+        ref = self.reference_for(lane) if key == "new" else ""
+        if key == "new" and self.child_reference and not ref:
+            self.update_controls()
+            return
+        enqueue = api_call is None and self.can_queue_chat(key, lane)
+        draft = self.editor.toPlainText()
         prompt = "发送到 " + title + "？"
         if key == "new":
-            prompt = f"通过 {lane} 创建子助手并发送首条消息？\n{model} · {EFFORTS[effort]} ({effort})"
+            action = "续聊已有子助手并验证绑定" if ref else "创建子助手并绑定通道"
+            prompt = f"通过 {lane} {action}？\n{model} · {EFFORTS[effort]} ({effort})"
         elif key in self.chats:
             if not self.chats[key].get("handle"):
                 QMessageBox.information(
@@ -1349,17 +1826,22 @@ class Window(ChannelPool, Attachments, QMainWindow):
                     "未取得可续接的引用，请核对 Dot 创建结果后另开对话。",
                 )
                 return
-            prompt += "\n消息将经过所绑定的主对话。"
+            channel = self.chats[key].get("channel", lane)
+            if enqueue:
+                prompt = f"排队发送到 {channel} · {title}？加密保存到本机，重启后也会在主对话 {lane} 空闲时自动提交。"
+            else:
+                prompt += f"\n消息将通过主对话 {lane} 转交给 {channel}。"
         if photos:
             if key not in self.lanes:
                 prompt += "\n若子助手仅支持文字，允许主对话识图后将图像描述和可读文字转交原子助手回答。"
             prompt += f"\n附带 {len(photos)} 张压缩图片，将经过私人站点。"
         if api_call is not None:
-            if not self.api_auto_approve:
+            if not self.api_auto_approve or api_call.assistant_key:
                 dialog = QMessageBox(self)
                 dialog.setWindowTitle("DotWindow Responses API")
                 dialog.setTextFormat(Qt.PlainText)
-                dialog.setText(f"Allow this local API request to send to Dot on lane {lane}?")
+                destination = api_call.assistant_model or lane
+                dialog.setText(f"Allow this local API request to send to Dot on {destination}?")
                 review_text = api_call.request.review if api_call.request and api_call.request.review else text
                 dialog.setDetailedText(review_text)
                 dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
@@ -1396,8 +1878,12 @@ class Window(ChannelPool, Attachments, QMainWindow):
             return
         if (
             self.current != key
-            or not self.available(lane)
+            or not (self.available(lane) or (enqueue and self.can_queue_chat(key, lane)))
             or self.states[lane]["generation"] != gen
+            or (key == "new" and (
+                self.reference_for(lane) != ref
+                or self.child_lane.currentData() not in ("", lane)
+            ))
         ):
             if api_call is not None:
                 api_call.finish(409, error("lane_changed", "Selected lane or availability changed during approval."))
@@ -1405,7 +1891,8 @@ class Window(ChannelPool, Attachments, QMainWindow):
         if api_call is not None:
             # Modal review runs a nested event loop. Re-check the parent MID and
             # lifetime immediately before dispatching through the direct lane.
-            if (not api_call.live() or key != lane or lane not in self.lanes
+            if (not api_call.live() or key != (api_call.assistant_key or lane) or lane not in self.lanes
+                    or (api_call.assistant_key and not self.assistant_ready(api_call, lane))
                     or not api_call.matches(lane, gen, self.states[lane].get("mid"))):
                 api_call.finish(409, error("invalid_continuation",
                                 "The request expired or no longer matches the approved direct turn."))
@@ -1427,21 +1914,40 @@ class Window(ChannelPool, Attachments, QMainWindow):
             elif len((instruction + "\n" + text).encode()) > 12000:
                 QMessageBox.warning(self, "内容过长", "请缩短配图文字。")
                 return
+        if enqueue and self.can_queue_chat(key, lane):
+            child = self.chats[key]
+            try:
+                command(child, str(uuid4()), text, instruction)
+            except ValueError as exc:
+                QMessageBox.warning(self, "未排队", str(exc))
+                return
+            job = QueuedChat(
+                lane, gen, child["handle"], child["model"], child["effort"],
+                draft, text, tuple(photos), instruction, child.get("prompt", ""),
+            )
+            try:
+                self.outbox.save({key: job})
+            except (sqlite3.Error, OSError, RuntimeError):
+                QMessageBox.warning(self, "未排队", "无法加密保存到本机，请检查存储。")
+                return
+            self.chat_queue[key] = job
+            self.sidebar()
+            self.update_controls()
+            return
         mid = str(uuid4())
         try:
             with self.h.db:
                 if photos:
                     self.save_images(mid, photos)
                 if key == "new":
-                    c = self.store.new(
-                        gen, " ".join(text.split())[:32], model, effort, pending=True
-                    )
-                    c["lane"] = lane
+                    c = self.new_child(lane, gen, model, effort, " ".join(text.split())[:32])
+                    if ref:
+                        c["expected_handle"] = ref
                     payload = self.store.begin(gen, c, mid, text, instruction)
                     key = c["alias"]
                     self.sync_chats(lane, gen)
                     self.search.clear()
-                elif api_call is None and key in self.chats:
+                elif key in self.chats:
                     payload = self.store.begin(
                         gen, self.chats[key], mid, text, instruction
                     )
@@ -1458,12 +1964,18 @@ class Window(ChannelPool, Attachments, QMainWindow):
             return
         if api_call is None:
             self.editor.clear()
+            if self.current == "new":
+                self.child_reference = None
             self.images.pop(self.current, None)
             self.drafts.pop(self.current, None)
         else:
             api_call.route = (lane, gen, mid)
             self.api_turn = (lane, gen, mid, api_call)
         self.current = key
+        self.submit_chat(lane, gen, key, mid, payload, photos, long_text)
+        self.render()
+
+    def submit_chat(self, lane, gen, key, mid, payload, photos=None, long_text=False):
         self.turns[lane] = Turn(mid, key, time.monotonic())
         self.task(
             lane,
@@ -1478,7 +1990,6 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 **({"apiTextVersion": 1} if long_text else {}),
             ),
         )
-        self.render()
 
     def show_queue_panel(self):
         if self.native_api is None:
@@ -1622,10 +2133,18 @@ class Window(ChannelPool, Attachments, QMainWindow):
                 self.agents.create(count)
         elif choice == info:
             end = subscription_expiry(state)
+            assistant = self.chats.get(key)
+            detail = "子助手固定使用首次分配的主对话。"
+            if assistant:
+                status = "回执已确认" if assistant.get("handle") else "尚无有效回执"
+                detail = (
+                    f"子助手通道 {assistant.get('channel', lane)} · {status}\n"
+                    f"{assistant['model']} / {assistant['effort']}\n"
+                )
             QMessageBox.information(
                 self,
                 "连接详情",
-                f"通道 {lane}   ·   {state.get('stage', '连接中')}\n验证 {state.get('passes', 0)}/2    续订 {state.get('renewed', 0)} 次\n{end}\n\n子助手固定使用首次分配的通道。模型、推理等级和引用由 Dot 报告，无法独立核验。",
+                f"通道 {lane}   ·   {state.get('stage', '连接中')}\n验证 {state.get('passes', 0)}/2    续订 {state.get('renewed', 0)} 次\n{end}\n\n{detail}模型、推理等级和引用由 Dot 报告，无法独立核验。",
             )
         elif choice == archive and key in self.chats:
             self.chats[key]["archived"] = not self.chats[key].get("archived")
@@ -1859,6 +2378,10 @@ def main(project=None, *, desktop_token=None):
                         raise ValueError("Select a direct lane via DOTWINDOW_API_LANE.")
                     server, pending = start(
                         8765, os.environ.get("DOTWINDOW_API_TOKEN", ""),
+                        assistant_catalog=(lambda: {name: key for name, key in win.assistant_catalog.items()
+                                                    if name.startswith("dot-window-" + lane + "-")})
+                        if api_args == ["--responses-api"] and os.environ.get("DOTWINDOW_API_ASSISTANTS") == "1"
+                        else None,
                         compat=api_args == ["--responses-api-compat"],
                         codex=api_args in (["--responses-api-codex"], ["--responses-api-codex-fixture"]),
                         codex_fixture=api_args == ["--responses-api-codex-fixture"],

@@ -217,7 +217,8 @@ def response(call, status, output=None, failure=None, usage=None):
     req = call.request
     return {
         "id": "resp_" + call.id, "object": "response", "created_at": call.created_at,
-        "status": status, "model": (getattr(call,"astra_child",None) or {}).get("model",MODEL), "error": failure,
+        "status": status, "error": failure,
+        "model": getattr(call, "assistant_model", None) or (getattr(call, "astra_child", None) or {}).get("model", MODEL),
         "access_programs": None, "temperature": None, "top_p": None,
         "incomplete_details": None, "instructions": None, "metadata": {},
         "parallel_tool_calls": False, "tool_choice": CHOICE if req and req.tool else "none",

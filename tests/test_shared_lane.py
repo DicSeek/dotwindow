@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from windowbridge.workspace import History, QApplication, Window
+from windowbridge.workspace import History, QApplication, QMessageBox, Window
 
 
 class SharedChannelTests(unittest.TestCase):
@@ -136,6 +136,85 @@ class SharedChannelTests(unittest.TestCase):
         self.assertNotIn("A", self.w.errors)
         self.assertIn(child["alias"], self.w.chats)
         self.assertNotIn(self.c1["alias"], self.w.chats)
+
+    def queue_second_chat(self):
+        w = self.w
+        w.apply_state("A", self.status("taken", self.m1))
+        w.select(self.c2["alias"])
+        w.editor.setPlainText("queued question")
+        with patch("windowbridge.workspace.QMessageBox.question", return_value=QMessageBox.Yes):
+            w.send()
+        self.assertTrue(w.editor.isReadOnly())
+        self.assertFalse(w.go.isEnabled())
+        self.assertEqual(w.stop.text(), "取消排队")
+        self.assertEqual(list(w.chat_queue), [self.c2["alias"]])
+
+    def test_cancel_chat_queue_keeps_draft_and_other_turn(self):
+        self.use_queued_task(self.w)
+        self.queue_second_chat()
+        self.w.stop.click()
+        self.assertFalse(self.w.chat_queue)
+        self.assertFalse(self.w.editor.isReadOnly())
+        self.assertEqual(self.w.editor.toPlainText(), "queued question")
+        self.assertEqual(self.w.turns["A"].mid, self.m1)
+        self.assertFalse(self.w.stopping)
+        self.remote.assert_not_called()
+
+    def test_queued_resume_is_delivered_once_after_ack_in_background(self):
+        w = self.w
+        task = self.use_queued_task(w)
+        self.queue_second_chat()
+        w.select(self.c1["alias"])
+        w.editor.setPlainText("independent draft")
+        w.pump_chat_queue()
+        task.assert_not_called()
+        w.apply_state("A", self.status("answered", self.m1, seen=True))
+        w.pump_chat_queue()
+        w.pump_chat_queue()
+        task.assert_called_once()
+        self.assertEqual(task.call_args.args[:2], ("A", "send"))
+        task.call_args.args[2]()
+        payload = json.loads(self.remote.call_args.kwargs["text"].splitlines()[-1])
+        self.assertEqual(payload["handle"], self.c2["handle"])
+        self.assertEqual(payload["message"], "queued question")
+        self.assertEqual(w.editor.toPlainText(), "independent draft")
+        self.assertEqual(self.items(self.c2)[-1], ("我", "queued question"))
+        self.assertFalse(w.chat_queue)
+
+    def test_new_message_cannot_overtake_queue_during_ack(self):
+        w = self.w
+        task = self.use_queued_task(w)
+        self.queue_second_chat()
+        w.apply_state("A", self.status("answered", self.m1, seen=True))
+        w.select(self.c1["alias"])
+        w.editor.setPlainText("another turn")
+        with patch("windowbridge.workspace.QMessageBox.question", return_value=QMessageBox.Yes):
+            w.send()
+        task.assert_not_called()
+        self.assertEqual(list(w.chat_queue), [self.c2["alias"], self.c1["alias"]])
+        w.pump_chat_queue()
+        self.assertEqual(w.turns["A"].key, self.c2["alias"])
+        self.assertEqual(list(w.chat_queue), [self.c1["alias"]])
+
+    def test_new_binding_cannot_receive_old_queue(self):
+        task = self.use_queued_task(self.w)
+        self.queue_second_chat()
+        self.w.apply_state("A", self.state(generation="replacement"))
+        self.w.pump_chat_queue()
+        self.assertFalse(self.w.chat_queue)
+        self.assertFalse(self.w.editor.toPlainText())
+        task.assert_not_called()
+
+    def test_resume_queue_rejects_changed_reference(self):
+        task = self.use_queued_task(self.w)
+        self.queue_second_chat()
+        self.w.chats[self.c2["alias"]]["handle"] = "changed"
+        with patch("windowbridge.workspace.QMessageBox.warning") as warning:
+            self.w.pump_chat_queue()
+            warning.assert_called_once()
+        self.assertFalse(self.w.chat_queue)
+        self.assertEqual(self.w.editor.toPlainText(), "queued question")
+        task.assert_not_called()
 
     def test_only_current_owner_has_stop_on_shared_channel(self):
         w = self.w

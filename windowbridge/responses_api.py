@@ -50,6 +50,8 @@ class Call:
     streamed_part_index: int = 0
     streamed_text: list = field(default_factory=list)
     native_controls: object | None = None
+    assistant_model: str | None = None
+    assistant_key: str | None = None
 
     def live(self):
         return not self.reply.done() and time.monotonic() < self.deadline
@@ -81,7 +83,9 @@ def start(port, token, *, compat=False, codex=False, codex_fixture=False, sdk=Fa
           local_compact=False, child_models=False, allow_history_media=False,
           progressive_parts=False, websocket=False, extensions=False,
           local_adapters=None, local_moderation=False, full_parity=False,
-          local_title_bypass=False):
+          local_title_bypass=False, assistant_catalog=None):
+    if assistant_catalog and (native or compat or sdk or codex or advanced):
+        raise ValueError("Assistant channels require the basic Responses profile.")
     if native:
         if compat or codex or codex_fixture or sdk or sdk_memory or advanced:
             raise ValueError("The unified API and legacy profiles are mutually exclusive.")
@@ -171,8 +175,12 @@ def start(port, token, *, compat=False, codex=False, codex_fixture=False, sdk=Fa
                 if sdk and self.path == "/v1/models/" + MODEL:
                     self.answer(200, {"id": MODEL, "object": "model", "created": 0, "owned_by": "dot-window"})
                 elif self.path == "/v1/models":
+                    models = [MODEL]
+                    if assistant_catalog:
+                        models.extend(sorted(assistant_catalog()))
                     self.answer(200, {"object": "list", "data": [
-                        {"id": MODEL, "object": "model", "created": 0, "owned_by": "dot-window"}]})
+                        {"id": name, "object": "model", "created": 0, "owned_by": "dot-window"}
+                        for name in models]})
                 else:
                     self.answer(404, error("not_found", "Unknown endpoint."))
 
@@ -220,6 +228,12 @@ def start(port, token, *, compat=False, codex=False, codex_fixture=False, sdk=Fa
             if len(raw) != size:
                 raise Invalid("Incomplete request body.", "invalid_body")
             obj = loads(raw.decode("utf-8"))
+            assistant_key = assistant_model = None
+            if assistant_catalog and isinstance(obj, dict) and isinstance(obj.get("model"), str):
+                assistant_key = assistant_catalog().get(obj["model"])
+                if assistant_key:
+                    assistant_model = obj["model"]
+                    obj["model"] = MODEL
             photos = ()
             if advanced:
                 from .responses_advanced import parse_advanced
@@ -272,6 +286,8 @@ def start(port, token, *, compat=False, codex=False, codex_fixture=False, sdk=Fa
                 if parts:
                     self.codex_retry_key = hashlib.sha256(json.dumps(parts).encode()).digest()
             call = Call(req.text, request=req, session=headers[0] if headers else None)
+            call.assistant_model = assistant_model
+            call.assistant_key = assistant_key
             if sdk_memory and self.path == "/v1/responses":
                 call.snapshot = snapshot
                 call.continuation = pin

@@ -781,9 +781,9 @@ def switcher(owner, parent):
             )
         for key, data in owner.chats.items():
             if query or not data.get("archived"):
-                add(key, "聊天   " + data["title"])
+                add(key, data.get("channel", "聊天") + "   " + data["title"])
         add("home", "Agent 工作台")
-        add("new", "新建 Dot 聊天")
+        add("new", "新建 Dot 子助手", "新建 Dot 聊天")
         for key in getattr(owner, "lanes", "AB"):
             add(key, owner.name(key))
         rows.setCurrentRow(0)

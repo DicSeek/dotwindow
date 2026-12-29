@@ -4,7 +4,7 @@
 
 **A third-party Dot desktop client for Windows. Choose your model, set the reasoning level, and pick up where you left off with the same assistant.**
 
-Start a quick chat to polish a draft, then open another with a higher reasoning level to review a plan. Click either title in the sidebar to ask Dot to resume the original assistant using its native tools. If the reference has expired, DotWindow tells you instead of silently changing models or starting over.
+Use **批量创建子助手** to select one verified Dot conversation and choose a model and reasoning level for each subagent. DotWindow requests creation one at a time. Channels such as A-01 and A-02 keep separate histories and assistant references while sharing the same subscription. Open a channel in the sidebar to resume its assistant.
 
 **Windows x64** · Portable ZIP · [MIT](LICENSE)
 
@@ -36,9 +36,9 @@ Only use trusted projects without secrets. Project test scripts run as your Wind
 
 You need Dot, private ChatGPT Sites, Site service credentials, and event subscriptions. Choosing a model also requires access to Dot’s subagent tools. Available models and reasoning levels depend on your account.
 
-1. Extract the entire ZIP and launch **DotWindow.exe**. No Python installation is required. Version 1.4.0 is unsigned and was tested offline on Windows x64.
+1. Extract the entire ZIP and launch **DotWindow.exe**. No Python installation is required. Version 1.5.0 is unsigned and was tested offline on Windows x64.
 2. Open the built-in guide to deploy your private Site and pair at least one Dot conversation. The ZIP includes a Site template and a setup wizard. Run `Setup.cmd` to review the pairing later. Select **检查已部署版本** to verify support for batched replies without sending a chat message.
-3. Click **新建 Dot 聊天**, choose a model and reasoning level, then confirm your first message. Dot creates an assistant for that conversation.
+3. Click **新建 Dot 子助手**, choose a model and reasoning level, then confirm your first message. Dot creates an assistant for that conversation.
 
 ## Everyday controls
 

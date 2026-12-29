@@ -53,6 +53,8 @@ def command(child, mid, text, instruction="", *, limit=12000):
         raise ValueError("该模型不支持此推理等级。")
     creating = not child.get("handle")
     op = "create" if creating else "resume"
+    if child.get("prompt"):
+        text = child["prompt"] + "\n\n" + text
     payload = {
         "op": op,
         "alias": child["alias"],
@@ -404,12 +406,16 @@ def receipt(child, mid, raw):
 
 
 class Threads:
-    def __init__(self, history):
+    def __init__(self, history, agents=None):
         self.history = history
+        self.agents = agents
         self.db = history.db
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS children (alias TEXT PRIMARY KEY, generation TEXT, meta BLOB);
         CREATE TABLE IF NOT EXISTS routes (mid TEXT PRIMARY KEY, alias TEXT, done INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS assistant_usage (
+            mid TEXT PRIMARY KEY, alias TEXT, model TEXT, creating INTEGER, started REAL, finished REAL, result TEXT
+        );
         """)
 
     def all(self, gen):
@@ -440,9 +446,32 @@ class Threads:
             self.save(gen, c)
         return c
 
-    def begin(self, gen, c, mid, text, instruction=""):
-        data = command(c, mid, text, instruction)
+    def handle_taken(self, gen, handle, alias):
+        if self.agents and any(record.get("handle") == handle for record in self.agents.records.values()):
+            return True
+        return any(
+            key != alias and other.get("handle") == handle
+            for key, other in self.all(gen).items()
+        )
+
+    def begin(self, gen, c, mid, text, instruction="", *, queued=False):
+        expected = c.get("expected_handle")
+        if expected:
+            if self.handle_taken(gen, expected, c["alias"]):
+                raise ValueError("该引用已有本机会话，请打开原会话续聊。")
+            instruction += "请先核对已有子助手的实际模型和推理等级，无法确认时返回 ok=false。"
+        target = dict(c, handle=expected) if expected else c
+        data = command(target, mid, text, instruction)
         with self.db:
+            if queued and not self.db.execute(
+                "DELETE FROM assistant_outbox WHERE alias=? AND generation=? AND mid=?",
+                (c["alias"], gen, mid),
+            ).rowcount:
+                raise ValueError("排队消息已处理。")
+            self.db.execute(
+                "INSERT INTO assistant_usage VALUES(?,?,?,?,julianday('now'),NULL,NULL)",
+                (mid, c["alias"], c["model"], int(not target.get("handle"))),
+            )
             self.db.execute(
                 "INSERT OR IGNORE INTO children VALUES(?,?,?)",
                 (c["alias"], gen, pack(c)),
@@ -480,6 +509,8 @@ class Threads:
             self.db.execute(
                 "UPDATE routes SET done=1 WHERE mid=? AND alias=?", (mid, key)
             )
+            self.db.execute("UPDATE assistant_usage SET finished=julianday('now'),result='ended' "
+                            "WHERE mid=? AND alias=? AND finished IS NULL", (mid, key))
         return bool(added)
 
     def finish(self, gen, mid, raw):
@@ -495,11 +526,9 @@ class Threads:
             return key
         c = unpack(meta)
         try:
-            handle, body = receipt(c, mid, raw)
-            if any(
-                k != key and other.get("handle") == handle
-                for k, other in self.all(gen).items()
-            ):
+            expected = c.get("expected_handle")
+            handle, body = receipt(dict(c, handle=expected) if expected else c, mid, raw)
+            if self.handle_taken(gen, handle, key):
                 raise ValueError("该引用已属于其他子助手。")
             c["handle"] = handle
             if (
@@ -516,8 +545,11 @@ class Threads:
                 )
                 body = f"〔{tag}〕\n{body}"
             side = "Dot"
+            c.pop("failed", None)
         except ValueError as error:
             side, body = "请求失败", str(error)
+            c["failed"] = True
+        c.pop("expected_handle", None)
         with self.db:
             self.db.execute("UPDATE children SET meta=? WHERE alias=?", (pack(c), key))
             self.db.execute(
@@ -525,7 +557,19 @@ class Threads:
                 (key, gen, mid, side, protect(body.encode())),
             )
             self.db.execute("UPDATE routes SET done=1 WHERE mid=?", (mid,))
+            self.db.execute("UPDATE assistant_usage SET finished=julianday('now'),result=? WHERE mid=?",
+                            ("ok" if side == "Dot" else "failed", mid))
         return key
+
+    def reconcile_pending(self, gen, lane, active_mid):
+        rows = self.db.execute(
+            "SELECT r.mid,r.alias,c.meta FROM routes r JOIN children c ON c.alias=r.alias "
+            "JOIN assistant_usage u ON u.mid=r.mid WHERE c.generation=? AND r.done=0 AND r.mid IS NOT ?",
+            (gen, active_mid),
+        ).fetchall()
+        for mid, key, meta in rows:
+            if unpack(meta).get("lane", "A") == lane:
+                self.end_turn(gen, key, mid, "连接恢复后未找到原请求，发送结果待核对。请查看 Dot，窗桥不会自动重发。")
 
     def recover(self, gen):
         # Older clients may already have acknowledged a child result in A.

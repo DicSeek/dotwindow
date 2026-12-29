@@ -176,6 +176,10 @@ class ChannelPool:
             return self.current
         if self.current in self.chats:
             return self.chats[self.current].get("lane", "A")
+        if self.current == "new":
+            chosen = self.child_lane.currentData()
+            if chosen and chosen in self.lanes:
+                return chosen
         return self.best_lane()
 
     def manage_pool(self):
@@ -185,7 +189,7 @@ class ChannelPool:
         dialog.resize(660, 680)
         col = QVBoxLayout(dialog)
         info = label(
-            "这里的选择用于普通聊天和项目 Agent。停用后保留绑定和历史。API 通道单独配置，仍会按需轮询。建议优先使用 A，B–Z 可能消耗 Work/Codex 周额度。"
+            "这里配置 Dot 主对话订阅。一个主对话可为多个子助手通道依次取件。API 通道单独配置。建议优先使用 A，B–Z 可能消耗 Work/Codex 周额度。"
         )
         info.setWordWrap(True)
         col.addWidget(info)
@@ -514,6 +518,7 @@ class ChannelPool:
                 self.sync_chat_binding(lane, gen, gen)
         for w in self.agents.windows.values():
             w.reload_lanes()
+        self.reload_child_lanes()
         self.refresh()
         self.render()
 

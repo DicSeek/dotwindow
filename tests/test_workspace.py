@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from windowbridge.children import Threads, choices, command, default, receipt
-from windowbridge.workspace import History, QApplication, QMessageBox, Window
+from windowbridge.workspace import History, QApplication, QInputDialog, QMessageBox, Window
 
 
 class SubscriptionTests(unittest.TestCase):
@@ -145,6 +145,26 @@ class ChildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             receipt(dict(self.c, handle="old"), "m", json.dumps(self.obj))
 
+    def test_binding_existing_reference_requires_the_same_handle(self):
+        c = self.t.new("g", "existing", self.c["model"], self.c["effort"], pending=True)
+        c.update(lane="A", expected_handle="remote-child")
+        payload = json.loads(self.t.begin("g", c, "m", "hello").splitlines()[-1])
+        self.assertEqual((payload["op"], payload["handle"]), ("resume", "remote-child"))
+        self.t.finish("g", "m", json.dumps(dict(self.obj, alias=c["alias"])))
+        self.assertNotIn("handle", self.t.all("g")[c["alias"]])
+        self.assertEqual(list(self.h.items(c["alias"], "g"))[-1][0], "请求失败")
+
+    def test_project_handle_reserved_before_import_and_on_receipt(self):
+        app = QApplication.instance() or QApplication([])
+        w = Window(self.h, True)
+        self.addCleanup(w.close)
+        w.agents.records = {"project": {"handle": "h1"}}
+        with self.assertRaises(ValueError):
+            w.store.begin("g", dict(self.c, expected_handle="h1"), "m", "hello")
+        w.store.begin("g", self.c, "m", "hello")
+        w.store.finish("g", "m", json.dumps(self.obj))
+        self.assertNotIn("handle", self.t.all("g")[self.c["alias"]])
+
     def test_refuse_reused_reference(self):
         self.t.begin("g", self.c, "m", "hello")
         self.t.finish("g", "m", json.dumps(self.obj))
@@ -231,4 +251,121 @@ class ChildTests(unittest.TestCase):
         self.assertFalse(second.available("Z"))
         self.assertTrue(second.available("C"))
         self.assertIn(alias, self.t.all("z"))
+        app.processEvents()
+
+    def test_two_children_on_one_parent_keep_their_own_references_across_reopen(self):
+        app = QApplication.instance() or QApplication([])
+        w = Window(self.h, True)
+        self.addCleanup(w.close)
+        state = dict(stage="idle", expires=time.time() * 1000 + 60_000,
+                     passes=2, sessionBound=True)
+        lane = "A"
+        gen = "parent-A"
+        w.apply_state(lane, dict(state, generation=gen))
+        aliases = {}
+        with (
+            patch.object(w, "task") as task,
+            patch.object(QMessageBox, "question", return_value=QMessageBox.Yes),
+            patch("windowbridge.workspace.request") as remote,
+        ):
+            for channel, model in (("A-01", "gpt-6.2-astra"), ("A-02", "gpt-5.5")):
+                w.new()
+                w.child_lane.setCurrentIndex(w.child_lane.findData(lane))
+                w.model.setCurrentText(model)
+                handle = "fixture-child-" + channel
+                if channel == "A-02":
+                    with patch.object(QInputDialog, "getText", return_value=(handle, True)):
+                        w.child_ref.click()
+                w.editor.setPlainText("fixture question " + channel)
+                w.send()
+                self.assertEqual(task.call_args.args[:2], (lane, "send"))
+                task.call_args.args[2]()
+                outbound = remote.call_args.kwargs
+                payload = json.loads(outbound["text"].splitlines()[-1])
+                self.assertEqual(payload["model"], model)
+                self.assertEqual((payload["op"], payload["handle"]),
+                                 ("create", "") if channel == "A-01" else ("resume", handle))
+                aliases[channel] = payload["alias"]
+                answer = json.dumps(dict(alias=payload["alias"], mid=outbound["mid"], ok=True,
+                                         handle=handle, model=model,
+                                         reasoning_effort=payload["reasoning_effort"], reply=channel))
+                w.apply_state(lane, dict(state, generation=gen, mid=outbound["mid"],
+                                         stage="answered", kind="send", answer=answer, seen=False))
+                w.apply_state(lane, dict(state, generation=gen))
+
+            reopened = Window(self.h, True)
+            self.addCleanup(reopened.close)
+            with patch.object(reopened, "task") as resumed:
+                reopened.apply_state(lane, dict(state, generation=gen))
+                for channel, alias in aliases.items():
+                    self.assertEqual(reopened.chats[alias]["channel"], channel)
+                    self.assertEqual(list(self.h.items(alias, gen))[-1], ("Dot", channel))
+                    reopened.select(alias)
+                    reopened.editor.setPlainText("fixture follow-up")
+                    reopened.send()
+                    self.assertEqual(resumed.call_args.args[:2], (lane, "send"))
+                    resumed.call_args.args[2]()
+                    payload = json.loads(remote.call_args.kwargs["text"].splitlines()[-1])
+                    self.assertEqual((payload["op"], payload["handle"]),
+                                     ("resume", "fixture-child-" + channel))
+        app.processEvents()
+
+    def test_batch_uses_one_parent_and_stops_on_duplicate_receipt(self):
+        from PySide6.QtWidgets import QDialog
+        from windowbridge.composer import Picker
+
+        app = QApplication.instance() or QApplication([])
+        w = Window(self.h, True)
+        self.addCleanup(w.close)
+        state = dict(stage="idle", generation="parent", passes=2, sessionBound=True,
+                     expires=time.time() * 1000 + 60_000)
+        w.apply_state("A", state)
+        w.editor.setPlainText("keep this draft")
+        sends = []
+
+        def configure(dialog):
+            models = [p for p in dialog.findChildren(Picker) if p.is_model]
+            self.assertEqual(len(models), 3)
+            from PySide6.QtWidgets import QPushButton
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "添加助手").click()
+            models[1].setCurrentText("gpt-5.5")
+            models[2].setCurrentText("gpt-6.2-astra")
+            return QDialog.Accepted
+
+        def task(lane, op, fn):
+            if op == "send":
+                sends.append(fn())
+                w.busy[lane] = op
+
+        with (patch.object(QDialog, "exec", configure),
+              patch.object(w, "task", side_effect=task),
+              patch("windowbridge.workspace.request", side_effect=lambda lane, op, **kw: kw),
+              patch.object(QMessageBox, "information")):
+            w.batch_button.click()
+            for index, expected in enumerate(("gpt-6-luna", "gpt-5.5", "gpt-6.2-astra")):
+                w.pump_child_batch()
+                self.assertEqual(len(sends), index + 1)
+                outbound = sends[index]
+                mid = outbound["mid"]
+                payload = json.loads(outbound["text"].splitlines()[-1])
+                self.assertEqual((payload["op"], payload["model"]), ("create", expected))
+                alias = payload["alias"]
+                self.assertEqual(w.chats[alias]["channel"], f"A-0{index+1}")
+                w.busy.pop("A")
+                answer = json.dumps(dict(alias=alias, mid=mid, ok=True, model=expected,
+                                         reasoning_effort=payload["reasoning_effort"],
+                                         handle="first" if index == 0 else "second", reply="ready"))
+                receipt_state = dict(state, stage="answered", mid=mid, kind="send", seen=False,
+                                     answer=answer)
+                w.apply_state("A", receipt_state)
+                w.pump_child_batch()
+                self.assertEqual(len(sends), index + 1)
+                w.apply_state("A", dict(receipt_state, seen=True))
+                w.pump_child_batch()
+            self.assertIsNone(w.child_batch)
+            self.assertEqual(len(sends), 3)
+            self.assertEqual(w.editor.toPlainText(), "keep this draft")
+            self.assertNotIn("handle", w.chats[alias])
+            self.assertEqual({c["channel"]: c.get("handle") for c in w.chats.values()},
+                             {"A-01": "first", "A-02": "second", "A-03": None})
         app.processEvents()
